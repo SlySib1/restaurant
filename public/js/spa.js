@@ -5,6 +5,10 @@ let routeVersion = 0;
 let toastTimer;
 let listObserver;
 let activeList;
+let accessToken = null;
+let currentUser = null;
+let mfaChallenge = null;
+let pendingMfaSecret = null;
 const listPageSize = 24;
 const listRestoreMaximum = 1008;
 
@@ -37,6 +41,7 @@ function assetUrl(url) {
 
 async function request(endpoint, options = {}) {
   const headers = new Headers(options.headers || {});
+  if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`);
   const init = { method: options.method || 'GET', headers };
 
   if (options.body instanceof FormData) {
@@ -87,6 +92,37 @@ function showToast(message, isError = false) {
   toastTimer = window.setTimeout(() => { toast.hidden = true; }, 3600);
 }
 
+function hasAuthenticatedRole(role) {
+  return Boolean(currentUser?.roles?.includes(role));
+}
+
+function canWritePhotos() {
+  return Boolean(currentUser && (
+    hasAuthenticatedRole('editor') ||
+    (hasAuthenticatedRole('admin') && currentUser.mfaEnabled)
+  ));
+}
+
+function canManagePhoto(photo) {
+  if (!currentUser) return false;
+  if (hasAuthenticatedRole('admin') && currentUser.mfaEnabled) return true;
+  return hasAuthenticatedRole('editor') && photo.createdById === currentUser.id;
+}
+
+function canWriteContent() {
+  return Boolean(currentUser && (
+    hasAuthenticatedRole('editor') ||
+    (hasAuthenticatedRole('admin') && currentUser.mfaEnabled)
+  ));
+}
+
+function canManageContent(record, resource, action = 'write') {
+  if (!currentUser) return false;
+  if (hasAuthenticatedRole('admin') && currentUser.mfaEnabled) return true;
+  if (action === 'delete' && ['chefs', 'ingredients'].includes(resource)) return false;
+  return hasAuthenticatedRole('editor') && record.createdById === currentUser.id;
+}
+
 function setLoading(title = 'Đang tải dữ liệu') {
   main.innerHTML = `
     <section class="panel loading-panel" role="status" aria-live="polite">
@@ -118,9 +154,23 @@ function renderNotFound() {
 function routeFromLocation() {
   const pathname = decodeURIComponent(window.location.pathname);
   const query = new URLSearchParams(window.location.search);
+  if (pathname === '/login') return { name: 'auth-login' };
+  if (pathname === '/register') return { name: 'auth-register' };
+  if (pathname === '/activate') return { name: 'auth-activate', token: query.get('token') || '' };
+  if (pathname === '/resend-activation') return { name: 'auth-resend-activation' };
+  if (pathname === '/forgot-password') return { name: 'auth-forgot' };
+  if (pathname === '/reset-password') return { name: 'auth-reset', token: query.get('token') || '' };
+  if (pathname === '/mfa') return { name: 'auth-mfa' };
+  if (pathname === '/account') return { name: 'auth-account' };
   if (pathname === '/' || pathname === '/dishes') return { name: 'dish-list', query };
+  if (pathname === '/gallery') return { name: 'gallery-list', query };
   let match = pathname.match(/^\/dishes\/([^/]+)$/);
   if (match) return { name: 'dish-detail', id: match[1] };
+
+  match = pathname.match(/^\/gallery\/([^/]+)\/edit$/);
+  if (match) return { name: 'gallery-edit', id: match[1] };
+  match = pathname.match(/^\/gallery\/([^/]+)$/);
+  if (match) return { name: 'gallery-detail', id: match[1] };
 
   match = pathname.match(/^\/admin\/(dishes|chefs|ingredients)$/);
   if (match) return { name: 'admin-list', resource: match[1] };
@@ -478,6 +528,318 @@ async function renderDishDetail(version, id) {
   }
 }
 
+function photoImageMarkup(photo, className = 'gallery-image') {
+  const variants = photo.variants || [];
+  const source = variants[0];
+  if (!source) {
+    return `<div class="${className} image-placeholder" role="img" aria-label="Ảnh chưa có bản hiển thị">Bếp Nhà</div>`;
+  }
+  const srcset = variants.map((variant) =>
+    `${escapeHtml(assetUrl(variant.url))} ${variant.width}w`
+  ).join(', ');
+  const dimensions = variants[variants.length - 1];
+  const alt = photo.altText || photo.title;
+  return `<img class="${className}" src="${escapeHtml(assetUrl(source.url))}" srcset="${srcset}" sizes="(min-width: 1000px) 30vw, (min-width: 640px) 45vw, 100vw" width="${dimensions.width}" height="${dimensions.height}" alt="${escapeHtml(alt)}" loading="lazy" decoding="async">`;
+}
+
+function galleryPagination(page, totalPages) {
+  if (totalPages <= 1) return '';
+  const previous = Math.max(1, page - 1);
+  const next = Math.min(totalPages, page + 1);
+  return `
+    <nav class="pagination" aria-label="Phân trang thư viện ảnh">
+      <a class="button button-secondary" href="/gallery?page=${previous}" data-link ${page <= 1 ? 'aria-disabled="true" tabindex="-1"' : ''}>Trước</a>
+      <span class="hint">Trang ${page} / ${totalPages}</span>
+      <a class="button button-secondary" href="/gallery?page=${next}" data-link ${page >= totalPages ? 'aria-disabled="true" tabindex="-1"' : ''}>Sau</a>
+    </nav>`;
+}
+
+function galleryCard(photo) {
+  return `
+    <article class="gallery-card">
+      <a class="gallery-card-image" href="/gallery/${encodeURIComponent(photo.id)}" data-link aria-label="Xem ảnh ${escapeHtml(photo.title)}">
+        ${photoImageMarkup(photo)}
+      </a>
+      <div class="gallery-card-body">
+        <h2><a href="/gallery/${encodeURIComponent(photo.id)}" data-link>${escapeHtml(photo.title)}</a></h2>
+        <p>${escapeHtml(photo.altText || 'Chưa có văn bản thay thế')}</p>
+        <span class="hint">${photo.width} × ${photo.height}</span>
+      </div>
+    </article>`;
+}
+
+async function renderGalleryList(version, query) {
+  setLoading('Đang tải Photo Gallery');
+  try {
+    const requestedPage = Number(query.get('page') || 1);
+    const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+    const result = await request(`/photos?page=${page}&pageSize=24`);
+    if (version !== routeVersion) return;
+    if (result.page !== page) {
+      window.history.replaceState({}, '', result.page > 1 ? `/gallery?page=${result.page}` : '/gallery');
+    }
+    const uploadPanel = canWritePhotos()
+      ? `<section class="panel gallery-upload-panel">
+          <h2>Thêm ảnh vào thư viện</h2>
+          <p class="hint">Chọn từ 1 đến 5 ảnh JPEG, PNG hoặc WebP. Mỗi ảnh tối đa 10 MB và 40 triệu pixel; kết quả được trả riêng cho từng tệp.</p>
+          <form class="gallery-upload-form" data-gallery-upload enctype="multipart/form-data">
+            <label class="field" for="gallery-images">
+              <span class="field-label">Ảnh cần tải lên</span>
+              <input id="gallery-images" type="file" name="images" accept="image/jpeg,image/png,image/webp" multiple required>
+            </label>
+            <div class="button-row"><button type="submit">Tải ảnh lên</button></div>
+            <div class="gallery-upload-results" data-upload-results role="status" aria-live="polite"></div>
+          </form>
+        </section>`
+      : `<section class="panel gallery-upload-panel">
+          <h2>Thêm ảnh vào thư viện</h2>
+          <p>Đăng nhập bằng vai trò editor hoặc admin để tải ảnh lên.</p>
+          <a class="button" href="/login" data-link>Đăng nhập</a>
+        </section>`;
+    main.innerHTML = `
+      <div class="spa-page">
+        <section class="hero gallery-hero">
+          <div>
+            <p class="eyebrow">Khoảnh khắc của căn bếp</p>
+            <h1>Mỗi khung hình, một câu chuyện.</h1>
+            <p>Tải ảnh lên một lần, server tự chuẩn hóa và tạo các kích thước phù hợp cho từng màn hình.</p>
+          </div>
+          <div class="hero-art" aria-hidden="true"></div>
+        </section>
+        <div class="spa-heading">
+          <div><p class="eyebrow">Thư viện</p><h2>Photo Gallery</h2></div>
+          <p><span data-gallery-count>${result.total.toLocaleString('vi-VN')}</span> ảnh</p>
+        </div>
+        ${uploadPanel}
+        <section class="gallery-grid${result.items.length ? '' : ' gallery-grid-empty'}" data-gallery-grid>
+          ${result.items.length
+            ? result.items.map(galleryCard).join('')
+            : '<div class="panel empty-state">Thư viện chưa có ảnh. Hãy tải ảnh đầu tiên lên.</div>'}
+        </section>
+        <div data-gallery-pagination>${galleryPagination(result.page, result.totalPages)}</div>
+      </div>`;
+  } catch (error) {
+    if (version === routeVersion) setError(error);
+  }
+}
+
+async function loadPhoto(id) {
+  return request(`/photos/${encodeURIComponent(id)}`);
+}
+
+async function renderGalleryDetail(version, id) {
+  setLoading('Đang tải ảnh');
+  try {
+    const photo = await loadPhoto(id);
+    if (version !== routeVersion) return;
+    const photoActions = canManagePhoto(photo)
+      ? `<div class="button-row">
+          <a class="button" href="/gallery/${encodeURIComponent(photo.id)}/edit" data-link>Chỉnh sửa ảnh</a>
+          <button class="button-danger" type="button" data-delete-photo="${escapeHtml(photo.id)}">Xóa ảnh</button>
+        </div>`
+      : `<p class="hint">Chỉ người tải ảnh lên và quản trị viên mới có thể chỉnh sửa hoặc xóa ảnh.</p>`;
+    main.innerHTML = `
+      <div class="spa-page">
+        <p class="eyebrow"><a href="/gallery" data-link>← Trở lại thư viện</a></p>
+        <section class="panel gallery-detail">
+          <div class="gallery-detail-image">${photoImageMarkup(photo, 'gallery-detail-photo')}</div>
+          <div class="gallery-detail-info">
+            <p class="eyebrow">Photo Gallery · ${photo.width} × ${photo.height}</p>
+            <h1>${escapeHtml(photo.title)}</h1>
+            <p>${escapeHtml(photo.altText || 'Chưa có văn bản thay thế.')}</p>
+            <p class="hint">Đã chuẩn hóa từ ảnh gốc · phiên bản ${photo.currentVersion} · ${photo.variants.length} kích thước WebP</p>
+            ${photoActions}
+          </div>
+        </section>
+      </div>`;
+  } catch (error) {
+    if (version === routeVersion) setError(error);
+  }
+}
+
+function photoEditorMarkup(photo) {
+  const crop = photo.cropWidth && photo.cropHeight;
+  return `
+    <div class="field">
+      <label for="photo-title">Tiêu đề</label>
+      <input id="photo-title" name="title" maxlength="160" required value="${escapeHtml(photo.title)}">
+    </div>
+    <div class="field">
+      <label for="photo-alt">Văn bản thay thế (alt)</label>
+      <input id="photo-alt" name="altText" maxlength="500" value="${escapeHtml(photo.altText)}">
+    </div>
+    <p class="hint">Bản xem trước và mọi lần chỉnh sửa đều bắt đầu từ ảnh gốc đã chuẩn hóa (${photo.sourceWidth} × ${photo.sourceHeight}), không dùng variant nén.</p>
+    <div class="photo-editor-grid">
+      <div>
+        <h2>Chọn vùng cắt</h2>
+        <p class="hint">Kéo chuột hoặc chạm trên ảnh để chọn một hình chữ nhật bên trong ảnh gốc.</p>
+        <div class="photo-editor-source-stage" data-editor-stage>
+          <img data-editor-source src="${escapeHtml(assetUrl(photo.sourceUrl))}" alt="Ảnh gốc đã chuẩn hóa" data-source-width="${photo.sourceWidth}" data-source-height="${photo.sourceHeight}" loading="eager">
+          <div class="photo-crop-selection" data-crop-selection hidden></div>
+        </div>
+      </div>
+      <div>
+        <h2>Xem trước kết quả</h2>
+        <canvas class="photo-editor-canvas" data-editor-canvas aria-label="Xem trước ảnh sau chỉnh sửa"></canvas>
+      </div>
+    </div>
+    <div class="photo-edit-controls" data-transform-dirty="false">
+      <fieldset class="photo-crop-fields">
+        <legend>Vùng cắt (pixel của ảnh gốc)</legend>
+        <label class="field"><span class="field-label">Trái</span><input name="cropLeft" type="number" min="0" value="${crop ? photo.cropLeft : ''}"></label>
+        <label class="field"><span class="field-label">Trên</span><input name="cropTop" type="number" min="0" value="${crop ? photo.cropTop : ''}"></label>
+        <label class="field"><span class="field-label">Rộng</span><input name="cropWidth" type="number" min="1" value="${crop ? photo.cropWidth : ''}"></label>
+        <label class="field"><span class="field-label">Cao</span><input name="cropHeight" type="number" min="1" value="${crop ? photo.cropHeight : ''}"></label>
+      </fieldset>
+      <div class="photo-transform-row">
+        <label class="field">
+          <span class="field-label">Xoay</span>
+          <select name="rotation">
+            ${[0, 90, 180, 270].map((angle) => `<option value="${angle}" ${photo.rotation === angle ? 'selected' : ''}>${angle}°</option>`).join('')}
+          </select>
+        </label>
+        <label class="check-row"><input type="checkbox" name="flipped" ${photo.flipped ? 'checked' : ''}> Lật ngang</label>
+        <button type="button" class="button-secondary" data-rotate-photo>↻ Xoay 90°</button>
+        <button type="button" class="button-secondary" data-restore-photo>Khôi phục ảnh gốc</button>
+      </div>
+    </div>
+    <div class="button-row">
+      <button type="submit">Lưu phiên bản mới</button>
+      <a class="button button-secondary" href="/gallery/${encodeURIComponent(photo.id)}" data-link>Hủy</a>
+    </div>`;
+}
+
+function updatePhotoEditorPreview(form) {
+  const image = form.querySelector('[data-editor-source]');
+  const canvas = form.querySelector('[data-editor-canvas]');
+  const selection = form.querySelector('[data-crop-selection]');
+  if (!image.complete || !image.naturalWidth || !canvas) return;
+
+  const sourceWidth = image.naturalWidth;
+  const sourceHeight = image.naturalHeight;
+  const values = ['cropLeft', 'cropTop', 'cropWidth', 'cropHeight']
+    .map((name) => form.elements[name].value);
+  const hasCrop = values.every((value) => value !== '');
+  const crop = hasCrop
+    ? { left: Number(values[0]), top: Number(values[1]), width: Number(values[2]), height: Number(values[3]) }
+    : { left: 0, top: 0, width: sourceWidth, height: sourceHeight };
+  const validCrop = crop.width > 0 && crop.height > 0 &&
+    crop.left >= 0 && crop.top >= 0 &&
+    crop.left + crop.width <= sourceWidth && crop.top + crop.height <= sourceHeight;
+  if (!validCrop) return;
+
+  if (hasCrop) {
+    const bounds = image.getBoundingClientRect();
+    selection.hidden = false;
+    selection.style.left = `${crop.left / sourceWidth * bounds.width}px`;
+    selection.style.top = `${crop.top / sourceHeight * bounds.height}px`;
+    selection.style.width = `${crop.width / sourceWidth * bounds.width}px`;
+    selection.style.height = `${crop.height / sourceHeight * bounds.height}px`;
+  } else {
+    selection.hidden = true;
+  }
+
+  const rotation = Number(form.elements.rotation.value);
+  const outputWidth = rotation % 180 ? crop.height : crop.width;
+  const outputHeight = rotation % 180 ? crop.width : crop.height;
+  const scale = Math.min(900 / outputWidth, 600 / outputHeight, 1);
+  canvas.width = Math.max(1, Math.round(outputWidth * scale));
+  canvas.height = Math.max(1, Math.round(outputHeight * scale));
+  const context = canvas.getContext('2d');
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  context.translate(canvas.width / 2, canvas.height / 2);
+  context.rotate(rotation * Math.PI / 180);
+  context.scale(form.elements.flipped.checked ? -1 : 1, 1);
+  context.drawImage(
+    image,
+    crop.left, crop.top, crop.width, crop.height,
+    -crop.width * scale / 2, -crop.height * scale / 2,
+    crop.width * scale, crop.height * scale
+  );
+}
+
+function initializePhotoEditor(form) {
+  const image = form.querySelector('[data-editor-source]');
+  const stage = form.querySelector('[data-editor-stage]');
+  const markTransformDirty = () => {
+    form.querySelector('[data-transform-dirty]').dataset.transformDirty = 'true';
+    updatePhotoEditorPreview(form);
+  };
+  image.addEventListener('load', () => updatePhotoEditorPreview(form));
+  if (image.complete) updatePhotoEditorPreview(form);
+  form.querySelectorAll('[name="cropLeft"], [name="cropTop"], [name="cropWidth"], [name="cropHeight"], [name="rotation"], [name="flipped"]')
+    .forEach((input) => input.addEventListener('input', markTransformDirty));
+  form.elements.flipped.addEventListener('change', markTransformDirty);
+  form.querySelector('[data-rotate-photo]').addEventListener('click', () => {
+    form.elements.rotation.value = String((Number(form.elements.rotation.value) + 90) % 360);
+    markTransformDirty();
+  });
+  form.querySelector('[data-restore-photo]').addEventListener('click', () => {
+    ['cropLeft', 'cropTop', 'cropWidth', 'cropHeight'].forEach((name) => { form.elements[name].value = ''; });
+    form.elements.rotation.value = '0';
+    form.elements.flipped.checked = false;
+    markTransformDirty();
+  });
+
+  let dragStart;
+  function sourcePoint(event) {
+    const bounds = image.getBoundingClientRect();
+    return {
+      x: Math.max(0, Math.min(image.naturalWidth, (event.clientX - bounds.left) / bounds.width * image.naturalWidth)),
+      y: Math.max(0, Math.min(image.naturalHeight, (event.clientY - bounds.top) / bounds.height * image.naturalHeight))
+    };
+  }
+  stage.addEventListener('pointerdown', (event) => {
+    if (!image.naturalWidth) return;
+    dragStart = sourcePoint(event);
+    stage.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  });
+  stage.addEventListener('pointermove', (event) => {
+    if (!dragStart) return;
+    const current = sourcePoint(event);
+    const crop = {
+      left: Math.floor(Math.min(dragStart.x, current.x)),
+      top: Math.floor(Math.min(dragStart.y, current.y)),
+      width: Math.max(1, Math.floor(Math.abs(current.x - dragStart.x))),
+      height: Math.max(1, Math.floor(Math.abs(current.y - dragStart.y)))
+    };
+    form.elements.cropLeft.value = String(crop.left);
+    form.elements.cropTop.value = String(crop.top);
+    form.elements.cropWidth.value = String(crop.width);
+    form.elements.cropHeight.value = String(crop.height);
+    markTransformDirty();
+  });
+  const stopDragging = () => { dragStart = null; };
+  stage.addEventListener('pointerup', stopDragging);
+  stage.addEventListener('pointercancel', stopDragging);
+}
+
+async function renderGalleryEdit(version, id) {
+  setLoading('Đang mở trình chỉnh sửa ảnh');
+  try {
+    const photo = await loadPhoto(id);
+    if (version !== routeVersion) return;
+    if (!canManagePhoto(photo)) {
+      authPage('<h1>Không đủ quyền chỉnh sửa ảnh</h1><p>Bạn cần là người tải ảnh lên hoặc quản trị viên đã bật MFA.</p><a class="button" href="/gallery" data-link>Quay lại thư viện</a>');
+      return;
+    }
+    main.innerHTML = `
+      <div class="spa-page">
+        <p class="eyebrow"><a href="/gallery/${encodeURIComponent(photo.id)}" data-link>← Trở lại ảnh</a></p>
+        <h1>Chỉnh sửa ảnh</h1>
+        <section class="panel">
+          <form class="form-stack" data-photo-edit data-id="${escapeHtml(photo.id)}">
+            ${photoEditorMarkup(photo)}
+          </form>
+        </section>
+      </div>`;
+    initializePhotoEditor(main.querySelector('[data-photo-edit]'));
+  } catch (error) {
+    if (version === routeVersion) setError(error);
+  }
+}
+
 function listHeaders(resource) {
   if (resource === 'dishes') {
     return '<tr><th>STT</th><th>Ảnh</th><th>Tên món</th><th>Đầu bếp</th><th>Nguyên liệu</th><th>Giá</th><th>Hành động</th></tr>';
@@ -510,12 +872,15 @@ function renderAdminRow(resource, record, index) {
       <td>${escapeHtml(record.unit)}</td>
       <td>${escapeHtml((record.dishes || []).map((dish) => dish.name).join(', ') || 'Chưa sử dụng')}</td>`;
   }
-  return `<tr>${common}${details}
-    <td class="actions">
-      <a href="/admin/${resource}/${record.id}/edit" data-link>Sửa</a>
-      <a href="/admin/${resource}/${record.id}/delete" data-link>Xóa</a>
-    </td>
-  </tr>`;
+  const actions = [
+    canManageContent(record, resource)
+      ? `<a href="/admin/${resource}/${record.id}/edit" data-link>Sửa</a>`
+      : '',
+    canManageContent(record, resource, 'delete')
+      ? `<a href="/admin/${resource}/${record.id}/delete" data-link>Xóa</a>`
+      : ''
+  ].filter(Boolean).join('');
+  return `<tr>${common}${details}<td class="actions">${actions}</td></tr>`;
 }
 
 async function renderAdminList(version, resource) {
@@ -555,7 +920,7 @@ async function renderAdminList(version, resource) {
         <p class="eyebrow">Khu vực quản trị</p>
         <div class="spa-heading">
           <div><h1>Quản lý ${escapeHtml(title.toLowerCase())}</h1><p>${result.total.toLocaleString('vi-VN')} bản ghi</p></div>
-          <a class="button" href="/admin/${resource}/new" data-link>Thêm ${escapeHtml(resourceLabel(resource))}</a>
+          ${canWriteContent() ? `<a class="button" href="/admin/${resource}/new" data-link>Thêm ${escapeHtml(resourceLabel(resource))}</a>` : ''}
         </div>
         ${catalogForm(resource, state, result.categories || [])}
         <p class="hint">Danh sách được tìm kiếm/sắp xếp ở server trước phân trang. Cách phân trang của danh sách này: <strong>${paginationLabel(resource)}</strong>. Mở lại URL sẽ khôi phục ${pagination === 'pages' ? `trang ${page}` : 'phần đã tải'}.</p>
@@ -687,6 +1052,10 @@ function ingredientForm(record) {
 }
 
 async function renderAdminForm(version, resource, mode, id) {
+  if (!canWriteContent()) {
+    authPage('<h1>Đăng nhập để quản lý</h1><p>Đăng nhập bằng editor hoặc admin đã bật MFA để tạo hoặc sửa dữ liệu.</p><a class="button" href="/login" data-link>Đăng nhập</a>');
+    return;
+  }
   setLoading(`Đang tải biểu mẫu ${resourceLabel(resource)}`);
   try {
     const recordPromise = mode === 'edit'
@@ -700,6 +1069,10 @@ async function renderAdminForm(version, resource, mode, id) {
       : Promise.resolve([[], []]);
     const [record, [chefResults, ingredientResults]] = await Promise.all([recordPromise, optionsPromise]);
     if (version !== routeVersion) return;
+    if (record && !canManageContent(record, resource)) {
+      authPage('<h1>Không đủ quyền sửa dữ liệu</h1><p>Editor chỉ được sửa nội dung do chính mình tạo.</p><a class="button" href="/admin/dishes" data-link>Quay lại</a>');
+      return;
+    }
     const chefs = chefResults.items || chefResults;
     const ingredients = ingredientResults.items || ingredientResults;
 
@@ -749,10 +1122,18 @@ function deleteWarning(resource, record) {
 }
 
 async function renderAdminDelete(version, resource, id) {
+  if (!canWriteContent()) {
+    authPage('<h1>Đăng nhập để quản lý</h1><p>Đăng nhập bằng editor hoặc admin đã bật MFA.</p><a class="button" href="/login" data-link>Đăng nhập</a>');
+    return;
+  }
   setLoading('Đang kiểm tra các dữ liệu liên quan');
   try {
     const record = await request(`/${resource}/${encodeURIComponent(id)}`);
     if (version !== routeVersion) return;
+    if (!canManageContent(record, resource, 'delete')) {
+      authPage('<h1>Không đủ quyền xóa dữ liệu</h1><p>Editor chỉ được xóa món của mình. Xóa đầu bếp và nguyên liệu có thể ảnh hưởng nhiều món nên chỉ admin được thực hiện.</p><a class="button" href="/admin/dishes" data-link>Quay lại</a>');
+      return;
+    }
     main.innerHTML = `
       <div class="spa-page">
         <section class="panel confirm-panel">
@@ -771,14 +1152,124 @@ async function renderAdminDelete(version, resource, id) {
   }
 }
 
+function authPage(content) {
+  main.innerHTML = `<div class="spa-page"><section class="panel auth-panel">${content}</section></div>`;
+}
+
+function renderAuthRoute(route, version) {
+  if (route.name === 'auth-login') {
+    return authPage(`
+      <p class="eyebrow">CSR · JWT</p><h1>Đăng nhập</h1>
+      <form class="form-stack" data-auth-form="login">
+        <label class="field"><span class="field-label">Email</span><input name="email" type="email" autocomplete="username" required maxlength="254"></label>
+        <label class="field"><span class="field-label">Mật khẩu</span><input name="password" type="password" autocomplete="current-password" required></label>
+        <button type="submit">Đăng nhập</button>
+      </form>
+      <p><a href="/register" data-link>Tạo tài khoản</a> · <a href="/forgot-password" data-link>Quên mật khẩu?</a></p>
+      <p><a href="/ssr/login">Đăng nhập SSR với session máy chủ</a></p>`);
+  }
+  if (route.name === 'auth-register') {
+    return authPage(`
+      <p class="eyebrow">CSR · Đăng ký</p><h1>Tạo tài khoản</h1>
+      <p class="hint">Mật khẩu cần dài từ 12 đến 128 ký tự. Tài khoản cần được kích hoạt qua email.</p>
+      <form class="form-stack" data-auth-form="register">
+        <label class="field"><span class="field-label">Email</span><input name="email" type="email" autocomplete="email" required maxlength="254"></label>
+        <label class="field"><span class="field-label">Mật khẩu</span><input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+        <button type="submit">Đăng ký</button>
+      </form><p><a href="/login" data-link>Đã có tài khoản?</a></p>`);
+  }
+  if (route.name === 'auth-mfa') {
+    if (!mfaChallenge) {
+      return authPage('<p class="eyebrow">MFA</p><h1>Không có phiên xác minh</h1><p>Đăng nhập để nhận yêu cầu MFA mới.</p><a class="button" href="/login" data-link>Đăng nhập</a>');
+    }
+    return authPage(`
+      <p class="eyebrow">CSR · MFA</p><h1>Xác minh đăng nhập</h1>
+      <p>Nhập mã 6 chữ số từ ứng dụng xác thực.</p>
+      <form class="form-stack" data-auth-form="mfa-verify">
+        <label class="field"><span class="field-label">Mã xác thực</span><input name="code" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" required></label>
+        <button type="submit">Xác minh</button>
+      </form>`);
+  }
+  if (route.name === 'auth-account') {
+    if (!currentUser) {
+      return authPage('<p class="eyebrow">Tài khoản</p><h1>Đăng nhập để tiếp tục</h1><a class="button" href="/login" data-link>Đăng nhập</a>');
+    }
+    return authPage(`
+      <p class="eyebrow">CSR · RBAC/ABAC</p><h1>Tài khoản</h1>
+      <p>${escapeHtml(currentUser.email)}</p><p>Vai trò: ${escapeHtml(currentUser.roles.join(', ') || 'chưa gán')}</p>
+      <p>MFA: ${currentUser.mfaEnabled ? 'Đã bật' : 'Chưa bật'}</p>
+      ${currentUser.mfaEnabled
+        ? `<form class="form-stack" data-auth-form="mfa-disable">
+            <h2>Tắt MFA</h2>${hasAuthenticatedRole('admin') ? '<p class="hint">Quản trị viên không thể tắt MFA.</p>' : ''}
+            <label class="field"><span class="field-label">Mật khẩu</span><input name="password" type="password" autocomplete="current-password" required></label>
+            <label class="field"><span class="field-label">Mã ứng dụng xác thực</span><input name="code" inputmode="numeric" pattern="[0-9]{6}" required></label>
+            <button type="submit" class="button-danger"${currentUser.roles.includes('admin') ? ' disabled' : ''}>Tắt MFA</button>
+          </form>`
+        : `<button type="button" data-auth-mfa-setup>Bật MFA bằng ứng dụng xác thực</button>
+          ${pendingMfaSecret ? `<div class="notice-box"><p>Thêm secret này trong ứng dụng xác thực:</p><code>${escapeHtml(pendingMfaSecret.secret)}</code><p class="hint">URI: ${escapeHtml(pendingMfaSecret.otpauthUrl)}</p></div>
+            <form class="form-stack" data-auth-form="mfa-enable">
+              <label class="field"><span class="field-label">Mã xác thực</span><input name="code" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code" required></label>
+              <button type="submit">Xác nhận và bật MFA</button>
+            </form>` : ''}`}
+      <form class="form-stack" data-auth-form="logout"><button type="submit" class="button-secondary">Đăng xuất</button></form>
+      <p><a href="/ssr/dashboard">Mở dashboard SSR nếu đang đăng nhập ở đó</a></p>`);
+  }
+  if (route.name === 'auth-forgot') {
+    return authPage(`
+      <p class="eyebrow">Khôi phục tài khoản</p><h1>Đặt lại mật khẩu</h1>
+      <form class="form-stack" data-auth-form="password-reset-request">
+        <label class="field"><span class="field-label">Email</span><input name="email" type="email" autocomplete="email" required maxlength="254"></label>
+        <button type="submit">Gửi liên kết đặt lại</button>
+      </form><p><a href="/login" data-link>Quay lại đăng nhập</a></p>`);
+  }
+  if (route.name === 'auth-resend-activation') {
+    return authPage(`
+      <p class="eyebrow">Kích hoạt tài khoản</p><h1>Gửi lại liên kết</h1>
+      <form class="form-stack" data-auth-form="resend-activation">
+        <label class="field"><span class="field-label">Email</span><input name="email" type="email" autocomplete="email" required maxlength="254"></label>
+        <button type="submit">Gửi liên kết kích hoạt</button>
+      </form>`);
+  }
+  if (route.name === 'auth-reset') {
+    if (!route.token) {
+      return authPage('<h1>Thiếu liên kết đặt lại</h1><p>Hãy mở lại liên kết trong email.</p>');
+    }
+    return authPage(`
+      <p class="eyebrow">Khôi phục tài khoản</p><h1>Chọn mật khẩu mới</h1>
+      <form class="form-stack" data-auth-form="password-reset-confirm" data-token="${escapeHtml(route.token)}">
+        <label class="field"><span class="field-label">Mật khẩu mới</span><input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+        <button type="submit">Lưu mật khẩu</button>
+      </form>`);
+  }
+  if (route.name === 'auth-activate') {
+    if (!route.token) {
+      return authPage('<h1>Thiếu liên kết kích hoạt</h1><p>Hãy mở lại liên kết trong email.</p>');
+    }
+    window.history.replaceState({}, '', '/activate');
+    authPage('<p class="eyebrow">Kích hoạt tài khoản</p><h1>Đang xác minh liên kết…</h1>');
+    request('/auth/activate', { method: 'POST', body: { token: route.token } })
+      .then(() => {
+        if (version === routeVersion) authPage('<h1>Tài khoản đã được kích hoạt</h1><p>Bạn có thể đăng nhập.</p><a class="button" href="/login" data-link>Đăng nhập</a>');
+      })
+      .catch((error) => {
+        if (version === routeVersion) authPage(`<h1>Không thể kích hoạt</h1><p class="error-box">${escapeHtml(error.message)}</p><a href="/register" data-link>Đăng ký lại</a>`);
+      });
+    return;
+  }
+}
+
 async function renderRoute() {
   listObserver?.disconnect();
   activeList = null;
   const version = ++routeVersion;
   const route = routeFromLocation();
+  if (route.name.startsWith('auth-')) return renderAuthRoute(route, version);
   if (route.name === 'not-found') return renderNotFound();
   if (route.name === 'dish-list') return renderDishList(version, route.query);
   if (route.name === 'dish-detail') return renderDishDetail(version, route.id);
+  if (route.name === 'gallery-list') return renderGalleryList(version, route.query);
+  if (route.name === 'gallery-detail') return renderGalleryDetail(version, route.id);
+  if (route.name === 'gallery-edit') return renderGalleryEdit(version, route.id);
   if (route.name === 'admin-list') return renderAdminList(version, route.resource);
   if (route.name === 'admin-form') return renderAdminForm(version, route.resource, route.mode, route.id);
   if (route.name === 'admin-delete') return renderAdminDelete(version, route.resource, route.id);
@@ -817,6 +1308,130 @@ function formDataFor(form) {
   return data;
 }
 
+function showAuthFormError(form, error) {
+  form.querySelectorAll('.error-box').forEach((element) => element.remove());
+  const message = document.createElement('p');
+  message.className = 'error-box';
+  message.setAttribute('role', 'alert');
+  message.textContent = error.message;
+  form.prepend(message);
+}
+
+async function submitAuthForm(form) {
+  const formType = form.dataset.authForm;
+  const values = new FormData(form);
+  const submit = form.querySelector('button[type="submit"]');
+  if (submit) submit.disabled = true;
+  try {
+    if (formType === 'login') {
+      const result = await request('/auth/login', {
+        method: 'POST',
+        body: { email: values.get('email'), password: values.get('password') }
+      });
+      if (result.mfaRequired) {
+        mfaChallenge = result.challengeToken;
+        navigate('/mfa');
+        return;
+      }
+      accessToken = result.accessToken;
+      currentUser = result.user;
+      navigate('/account');
+      showToast(currentUser.roles.includes('admin') && !currentUser.mfaEnabled
+        ? 'Bật MFA trước khi dùng quyền quản trị.'
+        : 'Đăng nhập thành công.');
+      return;
+    }
+
+    if (formType === 'register') {
+      await request('/auth/register', {
+        method: 'POST',
+        body: { email: values.get('email'), password: values.get('password') }
+      });
+      authPage('<h1>Kiểm tra email</h1><p>Nếu thông tin hợp lệ, email kích hoạt đã được gửi. Hãy mở liên kết để hoàn tất đăng ký.</p><p><a href="/resend-activation" data-link>Gửi lại liên kết kích hoạt</a></p><a class="button" href="/login" data-link>Đăng nhập</a>');
+      return;
+    }
+
+    if (formType === 'resend-activation') {
+      await request('/auth/resend-activation', {
+        method: 'POST',
+        body: { email: values.get('email') }
+      });
+      authPage('<h1>Kiểm tra email</h1><p>Nếu tài khoản cần kích hoạt, email hướng dẫn sẽ được gửi.</p><a class="button" href="/login" data-link>Đăng nhập</a>');
+      return;
+    }
+
+    if (formType === 'mfa-verify') {
+      const result = await request('/auth/mfa/verify', {
+        method: 'POST',
+        body: { challengeToken: mfaChallenge, code: values.get('code') }
+      });
+      accessToken = result.accessToken;
+      currentUser = result.user;
+      mfaChallenge = null;
+      navigate('/account');
+      showToast('MFA đã được xác minh.');
+      return;
+    }
+
+    if (formType === 'password-reset-request') {
+      await request('/auth/password-reset/request', {
+        method: 'POST',
+        body: { email: values.get('email') }
+      });
+      authPage('<h1>Kiểm tra email</h1><p>Nếu email tồn tại, hướng dẫn đặt lại mật khẩu đã được gửi.</p><a class="button" href="/login" data-link>Đăng nhập</a>');
+      return;
+    }
+
+    if (formType === 'password-reset-confirm') {
+      await request('/auth/password-reset/confirm', {
+        method: 'POST',
+        body: { token: form.dataset.token, password: values.get('password') }
+      });
+      navigate('/login', { replace: true });
+      showToast('Mật khẩu đã được thay đổi. Hãy đăng nhập lại.');
+      return;
+    }
+
+    if (formType === 'mfa-enable') {
+      const result = await request('/auth/mfa/enable', {
+        method: 'POST',
+        body: { code: values.get('code') }
+      });
+      accessToken = result.accessToken;
+      currentUser = result.user;
+      pendingMfaSecret = null;
+      navigate('/account');
+      showToast('Đã bật MFA.');
+      return;
+    }
+
+    if (formType === 'mfa-disable') {
+      await request('/auth/mfa/disable', {
+        method: 'POST',
+        body: { password: values.get('password'), code: values.get('code') }
+      });
+      accessToken = null;
+      currentUser = null;
+      navigate('/login');
+      showToast('Đã tắt MFA. Hãy đăng nhập lại.');
+      return;
+    }
+
+    if (formType === 'logout') {
+      await request('/auth/logout', { method: 'POST', body: {} });
+      accessToken = null;
+      currentUser = null;
+      pendingMfaSecret = null;
+      navigate('/dishes');
+      showToast('Đã đăng xuất.');
+    }
+  } catch (error) {
+    showAuthFormError(form, error);
+  } finally {
+    if (submit?.isConnected) submit.disabled = false;
+  }
+}
+
 document.addEventListener('click', async (event) => {
   const link = event.target.closest('a[data-link]');
   if (link && event.button === 0 && !event.metaKey && !event.ctrlKey &&
@@ -832,6 +1447,19 @@ document.addEventListener('click', async (event) => {
     return;
   }
 
+  const setupMfa = event.target.closest('[data-auth-mfa-setup]');
+  if (setupMfa) {
+    setupMfa.disabled = true;
+    try {
+      pendingMfaSecret = await request('/auth/mfa/setup', { method: 'POST', body: {} });
+      renderRoute();
+    } catch (error) {
+      showToast(error.message, true);
+      setupMfa.disabled = false;
+    }
+    return;
+  }
+
   const loadMore = event.target.closest('[data-load-more]');
   if (loadMore) {
     loadNextListPage(routeVersion);
@@ -841,6 +1469,27 @@ document.addEventListener('click', async (event) => {
   const pageLink = event.target.closest('.pagination a[aria-disabled="true"]');
   if (pageLink) {
     event.preventDefault();
+    return;
+  }
+
+  const deletePhoto = event.target.closest('[data-delete-photo]');
+  if (deletePhoto) {
+    if (!window.confirm('Bạn muốn gỡ ảnh này khỏi thư viện và xóa các tệp liên quan?')) return;
+    deletePhoto.disabled = true;
+    try {
+      await request(`/photos/${encodeURIComponent(deletePhoto.dataset.deletePhoto)}`, {
+        method: 'DELETE'
+      });
+      navigate('/gallery');
+      showToast('Đã xóa ảnh khỏi Photo Gallery.');
+    } catch (error) {
+      if (error.code === 'PHOTO_CLEANUP_PENDING') {
+        navigate('/gallery');
+      } else {
+        deletePhoto.disabled = false;
+      }
+      showToast(error.message, true);
+    }
     return;
   }
 
@@ -861,6 +1510,95 @@ document.addEventListener('click', async (event) => {
 });
 
 document.addEventListener('submit', async (event) => {
+  const authForm = event.target.closest('form[data-auth-form]');
+  if (authForm) {
+    event.preventDefault();
+    await submitAuthForm(authForm);
+    return;
+  }
+
+  const uploadForm = event.target.closest('form[data-gallery-upload]');
+  if (uploadForm) {
+    event.preventDefault();
+    const files = uploadForm.elements.images.files;
+    const resultsArea = uploadForm.querySelector('[data-upload-results]');
+    const submit = uploadForm.querySelector('button[type="submit"]');
+    if (!files.length || files.length > 5) {
+      resultsArea.innerHTML = '<p class="error-box">Chọn từ 1 đến 5 ảnh.</p>';
+      return;
+    }
+    submit.disabled = true;
+    resultsArea.textContent = 'Đang xử lý từng ảnh...';
+    try {
+      const result = await request('/photos', {
+        method: 'POST',
+        body: new FormData(uploadForm)
+      });
+      resultsArea.innerHTML = result.results.map((item) => `
+        <p class="${item.ok ? 'photo-upload-success' : 'photo-upload-error'}">
+          <strong>${item.ok ? 'Đã lưu' : 'Từ chối'} · ${escapeHtml(item.filename || 'Ảnh')}</strong>
+          ${item.ok
+            ? ` — ${item.photo.width} × ${item.photo.height}, ${item.photo.variants.length} variant WebP`
+            : ` — ${escapeHtml(item.message)}`}
+        </p>`).join('');
+      if (result.succeeded) {
+        const page = Number(new URLSearchParams(window.location.search).get('page') || 1);
+        const listing = await request(`/photos?page=${page}&pageSize=24`);
+        const grid = main.querySelector('[data-gallery-grid]');
+        if (grid) {
+          grid.classList.toggle('gallery-grid-empty', listing.items.length === 0);
+          grid.innerHTML = listing.items.length
+            ? listing.items.map(galleryCard).join('')
+            : '<div class="panel empty-state">Thư viện chưa có ảnh. Hãy tải ảnh đầu tiên lên.</div>';
+        }
+        const count = main.querySelector('[data-gallery-count]');
+        if (count) count.textContent = listing.total.toLocaleString('vi-VN');
+        const pagination = main.querySelector('[data-gallery-pagination]');
+        if (pagination) pagination.innerHTML = galleryPagination(listing.page, listing.totalPages);
+      }
+    } catch (error) {
+      resultsArea.innerHTML = `<p class="error-box">${escapeHtml(error.message)}</p>`;
+    } finally {
+      submit.disabled = false;
+    }
+    return;
+  }
+
+  const photoEditForm = event.target.closest('form[data-photo-edit]');
+  if (photoEditForm) {
+    event.preventDefault();
+    photoEditForm.querySelectorAll('.error-box').forEach((element) => element.remove());
+    const submit = photoEditForm.querySelector('button[type="submit"]');
+    const payload = {
+      title: photoEditForm.elements.title.value,
+      altText: photoEditForm.elements.altText.value
+    };
+    if (photoEditForm.querySelector('[data-transform-dirty]').dataset.transformDirty === 'true') {
+      payload.rotation = photoEditForm.elements.rotation.value;
+      payload.flipped = String(photoEditForm.elements.flipped.checked);
+      ['cropLeft', 'cropTop', 'cropWidth', 'cropHeight'].forEach((name) => {
+        payload[name] = photoEditForm.elements[name].value;
+      });
+    }
+    submit.disabled = true;
+    try {
+      await request(`/photos/${encodeURIComponent(photoEditForm.dataset.id)}`, {
+        method: 'PATCH',
+        body: payload
+      });
+      navigate(`/gallery/${encodeURIComponent(photoEditForm.dataset.id)}`);
+      showToast('Đã tạo phiên bản ảnh mới từ bản gốc đã chuẩn hóa.');
+    } catch (error) {
+      const message = document.createElement('p');
+      message.className = 'error-box';
+      message.setAttribute('role', 'alert');
+      message.textContent = error.message;
+      photoEditForm.prepend(message);
+      submit.disabled = false;
+    }
+    return;
+  }
+
   const filtersForm = event.target.closest('form[data-catalog-form]');
   if (filtersForm) {
     event.preventDefault();

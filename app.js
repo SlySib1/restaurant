@@ -2,6 +2,11 @@ require('dotenv').config({ path: ['.env.local', '.env'] });
 const express = require('express');
 const path = require('path');
 const { router: apiRouter, ApiError } = require('./routes/api');
+const { router: photoRouter, mediaRouter } = require('./routes/photos');
+const { router: authRouter } = require('./routes/auth');
+const { router: ssrAuthRouter } = require('./routes/ssr-auth');
+const { AuthError } = require('./auth/errors');
+const { createApiSecurityMiddleware } = require('./auth/api-middleware');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -14,6 +19,10 @@ const allowedSpaOrigins = new Set(
 );
 
 app.disable('x-powered-by');
+app.use((req, res, next) => {
+  res.set('Referrer-Policy', 'no-referrer');
+  return next();
+});
 
 app.use('/api', (req, res, next) => {
   const origin = req.get('Origin');
@@ -34,7 +43,7 @@ app.use('/api', (req, res, next) => {
   res.set('Access-Control-Allow-Origin', origin);
   if (req.method === 'OPTIONS') {
     const allowedMethods = new Set(['GET', 'POST', 'PATCH', 'DELETE']);
-    const allowedHeaders = new Set(['accept', 'content-type']);
+    const allowedHeaders = new Set(['accept', 'authorization', 'content-type']);
     const requestedMethod = req.get('Access-Control-Request-Method');
     const requestedHeaders = (req.get('Access-Control-Request-Headers') || '')
       .split(',')
@@ -60,7 +69,11 @@ app.use('/api', (req, res, next) => {
 });
 
 app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: false, limit: '10kb' }));
+app.use('/api/auth', authRouter);
+app.use('/api', createApiSecurityMiddleware());
 app.use('/api', apiRouter);
+app.use('/api', photoRouter);
 
 app.use('/api', (req, res) => {
   res.status(404).json({
@@ -77,13 +90,20 @@ app.use('/api', (error, req, res, next) => {
       error: { code: 'VALIDATION_FAILED', message: 'Nội dung JSON không hợp lệ.' }
     });
   }
-  if (error instanceof ApiError) {
+  if (error instanceof ApiError || error instanceof AuthError) {
     const responseError = {
       code: error.code,
       message: error.message
     };
     if (error.fields) responseError.fields = error.fields;
     return res.status(error.status).json({ ok: false, error: responseError });
+  }
+  if (error.code === 'AUTH_CONFIGURATION_ERROR') {
+    console.error('Authentication configuration error:', error.message);
+    return res.status(503).json({
+      ok: false,
+      error: { code: 'AUTH_NOT_CONFIGURED', message: 'Máy chủ chưa cấu hình xác thực.' }
+    });
   }
 
   console.error('API request failed:', error);
@@ -93,6 +113,14 @@ app.use('/api', (error, req, res, next) => {
   });
 });
 
+app.use('/ssr', ssrAuthRouter);
+app.use('/ssr', (error, req, res, next) => {
+  if (res.headersSent) return next(error);
+  console.error('SSR authentication request failed:', error);
+  return res.status(500).send('Không thể hoàn thành yêu cầu xác thực.');
+});
+
+app.use('/media', mediaRouter);
 app.use(express.static(publicDirectory, { index: false }));
 
 app.get(/.*/, (req, res) => {

@@ -1,0 +1,406 @@
+{\pard \ql \f0 \sa180 \li0 \fi0 \outlinelevel0 \b \fs36 B\u193 ?O C\u193 ?O KI\u7874 ?M TH\u7916 ? NGHI\u7878 ?M THU\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 \outlinelevel1 \b \fs32 Photo Gallery end-to-end\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 {\b Ng\u224 ?y ki\u7875 ?m th\u7917 ?:} 27/11/2026\line {\b K\u7871 ?t qu\u7843 ?:} \u272 ?\u7840 ?T\line {\b Ph\u7841 ?m vi:} Upload nhi\u7873 ?u \u7843 ?nh, ki\u7875 ?m tra file \u7843 ?nh, metadata v\u224 ? variant, GET media, restart server, ch\u7881 ?nh s\u7917 ?a phi\u234 ?n b\u7843 ?n, x\u243 ?a v\u224 ? d\u7885 ?n file.\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 \outlinelevel1 \b \fs32 1. T\u243 ?m t\u7855 ?t k\u7871 ?t qu\u7843 ?\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab Unit test: {\b 3/3 \u273 ?\u7841 ?t}, kh\u244 ?ng c\u243 ? test th\u7845 ?t b\u7841 ?i.\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab Upload multipart 5 file: {\b 2 \u7843 ?nh \u273 ?\u432 ?\u7907 ?c l\u432 ?u, 3 file b\u7883 ? t\u7915 ? ch\u7889 ?i \u273 ?\u250 ?ng theo t\u7915 ?ng file}.\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab Ki\u7875 ?m tra gi\u7899 ?i h\u7841 ?n pixel: \u7843 ?nh 50 megapixel b\u7883 ? t\u7915 ? ch\u7889 ?i.\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab \u7842 ?nh JPEG c\u243 ? EXIF orientation/GPS \u273 ?\u432 ?\u7907 ?c chu\u7849 ?n h\u243 ?a \u273 ?\u250 ?ng h\u432 ?\u7899 ?ng; file \u273 ?\u7847 ?u ra kh\u244 ?ng c\u242 ?n EXIF.\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab Media c\u243 ? {\f1 Content-Type} v\u224 ? {\f1 Cache-Control} ph\u249 ? h\u7907 ?p; d\u7919 ? li\u7879 ?u v\u224 ? URL media ho\u7841 ?t \u273 ?\u7897 ?ng sau khi restart server.\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab Ch\u7881 ?nh s\u7917 ?a t\u7841 ?o version m\u7899 ?i; x\u243 ?a \u7843 ?nh d\u7885 ?n metadata v\u224 ? file.\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab M\u244 ? ph\u7887 ?ng l\u7895 ?i ghi DB sau khi l\u432 ?u file x\u225 ?c nh\u7853 ?n file m\u7899 ?i \u273 ?\u432 ?\u7907 ?c d\u7885 ?n.\sa180\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 \outlinelevel1 \b \fs32 2. M\u244 ?i tr\u432 ?\u7901 ?ng v\u224 ? an to\u224 ?n d\u7919 ? li\u7879 ?u\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 Ki\u7875 ?m th\u7917 ? HTTP \u273 ?\u432 ?\u7907 ?c ch\u7841 ?y tr\u234 ?n schema PostgreSQL c\u244 ? l\u7853 ?p {\f1 restaurant_gallery_test_20261127_233742} v\u224 ? th\u432 ? m\u7909 ?c l\u432 ?u \u7843 ?nh t\u7841 ?m. Kh\u244 ?ng ch\u7841 ?y {\f1 db push} tr\u234 ?n schema {\f1 public}. Sau khi thu th\u7853 ?p k\u7871 ?t qu\u7843 ?, schema ki\u7875 ?m th\u7917 ? v\u224 ? th\u432 ? m\u7909 ?c t\u7841 ?m \u273 ?\u432 ?\u7907 ?c x\u243 ?a. S\u7889 ? d\u242 ?ng d\u7919 ? li\u7879 ?u trong schema {\f1 public} tr\u432 ?\u7899 ?c v\u224 ? sau ki\u7875 ?m th\u7917 ? kh\u244 ?ng thay \u273 ?\u7893 ?i.\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 \u7842 ?nh ki\u7875 ?m th\u7917 ? \u273 ?\u432 ?\u7907 ?c sinh t\u7893 ?ng h\u7907 ?p trong l\u250 ?c ch\u7841 ?y, g\u7891 ?m JPEG c\u243 ? orientation 6 v\u224 ? GPS EXIF, PNG, file gi\u7843 ? \u273 ?\u7893 ?i \u273 ?u\u244 ?i, JPEG b\u7883 ? c\u7855 ?t bytes, \u7843 ?nh v\u432 ?\u7907 ?t gi\u7899 ?i h\u7841 ?n 10 MiB v\u224 ? \u7843 ?nh 50 megapixel. Kh\u244 ?ng c\u243 ? th\u244 ?ng tin x\u225 ?c th\u7921 ?c th\u7853 ?t trong b\u225 ?o c\u225 ?o.\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 \outlinelevel1 \b \fs32 3. B\u7857 ?ng ch\u7913 ?ng upload multipart v\u224 ? k\u7871 ?t qu\u7843 ? t\u7915 ?ng file\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 {\b Request:} {\f1 POST /api/photos}\line {\b Content-Type:} {\f1 multipart/form-data}\line {\b S\u7889 ? file:} 5\line {\b HTTP status:} {\f1 200}\par}
+{
+\trowd \trgaph120
+\clbrdrb\brdrs\cellx2160\clbrdrb\brdrs\cellx4320\clbrdrb\brdrs\cellx6480\clbrdrb\brdrs\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 T\u234 ?n file\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 K\u7871 ?t qu\u7843 ?\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 M\u227 ? k\u7871 ?t qu\u7843 ?\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 Variant \u273 ?\u432 ?\u7907 ?c t\u7841 ?o\par}
+\cell}
+}
+\intbl\row}
+{
+\trowd \trgaph120
+\cellx2160\cellx4320\cellx6480\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 gps-orientation.jpg}\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 Ch\u7845 ?p nh\u7853 ?n\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 SAVED}\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 480, 900 px\par}
+\cell}
+}
+\intbl\row}
+{
+\trowd \trgaph120
+\cellx2160\cellx4320\cellx6480\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 wide.png}\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 Ch\u7845 ?p nh\u7853 ?n\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 SAVED}\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 480, 960, 1600 px\par}
+\cell}
+}
+\intbl\row}
+{
+\trowd \trgaph120
+\cellx2160\cellx4320\cellx6480\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 fake.jpg}\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 T\u7915 ? ch\u7889 ?i\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 INVALID_IMAGE}\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 Kh\u244 ?ng c\u243 ?\par}
+\cell}
+}
+\intbl\row}
+{
+\trowd \trgaph120
+\cellx2160\cellx4320\cellx6480\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 truncated.jpg}\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 T\u7915 ? ch\u7889 ?i\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 PHOTO_SAVE_FAILED}\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 Kh\u244 ?ng c\u243 ?\par}
+\cell}
+}
+\intbl\row}
+{
+\trowd \trgaph120
+\cellx2160\cellx4320\cellx6480\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 over-10mb.jpg}\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 T\u7915 ? ch\u7889 ?i\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 FILE_TOO_LARGE}\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 Kh\u244 ?ng c\u243 ?\par}
+\cell}
+}
+\intbl\row}
+{\pard \ql \f0 \sa180 \li0 \fi0 \par}
+{\pard \ql \f0 \sa180 \li0 \fi0 \u7842 ?nh v\u432 ?\u7907 ?t ng\u432 ?\u7905 ?ng pixel \u273 ?\u432 ?\u7907 ?c g\u7917 ?i trong request ri\u234 ?ng: {\f1 over-40mp.png} (10000 \u215 ? 5000). Server tr\u7843 ? HTTP {\f1 200} v\u7899 ?i k\u7871 ?t qu\u7843 ? cho file l\u224 ? {\f1 IMAGE_PIXEL_LIMIT}; kh\u244 ?ng l\u432 ?u \u7843 ?nh n\u224 ?y.\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 \outlinelevel1 \b \fs32 4. B\u7857 ?ng ch\u7913 ?ng truy v\u7845 ?n Photo v\u224 ? PhotoVariant\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 Ngay sau upload, c\u417 ? s\u7903 ? d\u7919 ? li\u7879 ?u ki\u7875 ?m th\u7917 ? ch\u7881 ? c\u243 ? hai \u7843 ?nh h\u7907 ?p l\u7879 ?. C\u225 ?c gi\u225 ? tr\u7883 ? l\u432 ?u trong c\u7897 ?t storage key l\u224 ? \u273 ?\u432 ?\u7901 ?ng d\u7851 ?n t\u432 ?\u417 ?ng \u273 ?\u7889 ?i, kh\u244 ?ng ph\u7843 ?i \u273 ?\u432 ?\u7901 ?ng d\u7851 ?n tuy\u7879 ?t \u273 ?\u7889 ?i c\u7911 ?a m\u225 ?y.\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 \outlinelevel2 \b \fs28 Photo\par}
+{
+\trowd \trgaph120
+\clbrdrb\brdrs\cellx1728\clbrdrb\brdrs\cellx3456\clbrdrb\brdrs\cellx5184\clbrdrb\brdrs\cellx6912\clbrdrb\brdrs\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 Photo ID\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 Ti\u234 ?u \u273 ?\u7873 ?\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 Version hi\u7879 ?n t\u7841 ?i\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 K\u237 ?ch th\u432 ?\u7899 ?c\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 Source key\par}
+\cell}
+}
+\intbl\row}
+{
+\trowd \trgaph120
+\cellx1728\cellx3456\cellx5184\cellx6912\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 62f7811c-d3ee-4b64-8f65-7ce606b86018}\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 gps-orientation}\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 1\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 900 \u215 ? 1700\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 photos/62f7811c-d3ee-4b64-8f65-7ce606b86018/source.webp}\par}
+\cell}
+}
+\intbl\row}
+{
+\trowd \trgaph120
+\cellx1728\cellx3456\cellx5184\cellx6912\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 a9343802-7fd1-4cc8-8d1f-dcadf856ed48}\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 wide}\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 1\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 1700 \u215 ? 900\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 photos/a9343802-7fd1-4cc8-8d1f-dcadf856ed48/source.webp}\par}
+\cell}
+}
+\intbl\row}
+{\pard \ql \f0 \sa180 \li0 \fi0 \par}
+{\pard \ql \f0 \sa180 \li0 \fi0 \outlinelevel2 \b \fs28 PhotoVariant\par}
+{
+\trowd \trgaph120
+\clbrdrb\brdrs\cellx2160\clbrdrb\brdrs\cellx4320\clbrdrb\brdrs\cellx6480\clbrdrb\brdrs\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 Photo ID\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 Version\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 K\u237 ?ch th\u432 ?\u7899 ?c\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 Storage key\par}
+\cell}
+}
+\intbl\row}
+{
+\trowd \trgaph120
+\cellx2160\cellx4320\cellx6480\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 62f7811c-d3ee-4b64-8f65-7ce606b86018}\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 1\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 480 \u215 ? 907\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 photos/62f7811c-d3ee-4b64-8f65-7ce606b86018/v1/480.webp}\par}
+\cell}
+}
+\intbl\row}
+{
+\trowd \trgaph120
+\cellx2160\cellx4320\cellx6480\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 62f7811c-d3ee-4b64-8f65-7ce606b86018}\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 1\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 900 \u215 ? 1700\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 photos/62f7811c-d3ee-4b64-8f65-7ce606b86018/v1/900.webp}\par}
+\cell}
+}
+\intbl\row}
+{
+\trowd \trgaph120
+\cellx2160\cellx4320\cellx6480\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 a9343802-7fd1-4cc8-8d1f-dcadf856ed48}\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 1\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 480 \u215 ? 254\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 photos/a9343802-7fd1-4cc8-8d1f-dcadf856ed48/v1/480.webp}\par}
+\cell}
+}
+\intbl\row}
+{
+\trowd \trgaph120
+\cellx2160\cellx4320\cellx6480\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 a9343802-7fd1-4cc8-8d1f-dcadf856ed48}\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 1\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 960 \u215 ? 508\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 photos/a9343802-7fd1-4cc8-8d1f-dcadf856ed48/v1/960.webp}\par}
+\cell}
+}
+\intbl\row}
+{
+\trowd \trgaph120
+\cellx2160\cellx4320\cellx6480\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 a9343802-7fd1-4cc8-8d1f-dcadf856ed48}\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 1\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 1600 \u215 ? 847\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 photos/a9343802-7fd1-4cc8-8d1f-dcadf856ed48/v1/1600.webp}\par}
+\cell}
+}
+\intbl\row}
+{\pard \ql \f0 \sa180 \li0 \fi0 \par}
+{\pard \ql \f0 \sa180 \li0 \fi0 \outlinelevel1 \b \fs32 5. B\u7857 ?ng ch\u7913 ?ng GET media v\u224 ? restart\par}
+{
+\trowd \trgaph120
+\clbrdrb\brdrs\cellx2160\clbrdrb\brdrs\cellx4320\clbrdrb\brdrs\cellx6480\clbrdrb\brdrs\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 Request\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 HTTP\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 Content-Type\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 Cache-Control\par}
+\cell}
+}
+\intbl\row}
+{
+\trowd \trgaph120
+\cellx2160\cellx4320\cellx6480\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 GET /media/photos/a9343802-7fd1-4cc8-8d1f-dcadf856ed48/v1/480.webp}\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 200\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 image/webp}\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 public, max-age=31536000, immutable}\par}
+\cell}
+}
+\intbl\row}
+{
+\trowd \trgaph120
+\cellx2160\cellx4320\cellx6480\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 GET /media/photos/a9343802-7fd1-4cc8-8d1f-dcadf856ed48/v1/1600.webp}\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 200\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 image/webp}\par}
+\cell}
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 {\f1 public, max-age=31536000, immutable}\par}
+\cell}
+}
+\intbl\row}
+{\pard \ql \f0 \sa180 \li0 \fi0 \par}
+{\pard \ql \f0 \sa180 \li0 \fi0 Sau khi d\u7915 ?ng v\u224 ? kh\u7903 ?i \u273 ?\u7897 ?ng l\u7841 ?i web server:\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab {\f1 GET /api/photos} tr\u7843 ? HTTP {\f1 200}, gallery c\u242 ?n \u273 ?\u7911 ? 2 \u7843 ?nh.\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab {\f1 GET /media/photos/a9343802-7fd1-4cc8-8d1f-dcadf856ed48/v1/960.webp} tr\u7843 ? HTTP {\f1 200}.\sa180\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 \u7842 ?nh JPEG \u273 ?\u7847 ?u v\u224 ?o c\u243 ? orientation 6 v\u224 ? EXIF. \u7842 ?nh ngu\u7891 ?n sau x\u7917 ? l\u253 ? l\u224 ? WebP k\u237 ?ch th\u432 ?\u7899 ?c 900 \u215 ? 1700, \u273 ?\u227 ? \u225 ?p d\u7909 ?ng \u273 ?\u250 ?ng h\u432 ?\u7899 ?ng v\u224 ? kh\u244 ?ng c\u242 ?n EXIF/GPS.\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 \outlinelevel1 \b \fs32 6. B\u7857 ?ng ch\u7913 ?ng hi\u7875 ?n th\u7883 ? responsive\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 \u272 ?\u227 ? ki\u7875 ?m tra markup gallery trong {\f1 public/js/spa.js}: \u7843 ?nh c\u243 ? {\f1 srcset}, {\f1 sizes}, {\f1 width}, {\f1 height}, {\f1 alt}, {\f1 loading="lazy"} v\u224 ? {\f1 decoding="async"}. \u7842 ?nh PNG ki\u7875 ?m th\u7917 ? c\u243 ? c\u225 ?c variant 480, 960 v\u224 ? 1600 px \u273 ?\u7875 ? tr\u236 ?nh duy\u7879 ?t ch\u7885 ?n k\u237 ?ch th\u432 ?\u7899 ?c ph\u249 ? h\u7907 ?p.\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 \outlinelevel1 \b \fs32 7. B\u7857 ?ng ch\u7913 ?ng ch\u7881 ?nh s\u7917 ?a, x\u243 ?a v\u224 ? x\u7917 ? l\u253 ? l\u7895 ?i\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab Ch\u7881 ?nh s\u7917 ?a PNG t\u7915 ? \u7843 ?nh ngu\u7891 ?n \u273 ?\u227 ? chu\u7849 ?n h\u243 ?a, crop {\f1 [0, 0, 1600, 800]}, xoay 90 \u273 ?\u7897 ? v\u224 ? l\u7853 ?t ngang; server c\u244 ?ng b\u7889 ? {\f1 currentVersion = 2}.\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab Variant version 2 \u273 ?\u432 ?\u7907 ?c l\u432 ?u d\u432 ?\u7899 ?i ti\u7873 ?n t\u7889 ? {\f1 photos/a9343802-7fd1-4cc8-8d1f-dcadf856ed48/v2/}: 480 \u215 ? 960 v\u224 ? 800 \u215 ? 1600.\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab C\u7843 ? 3 file variant version 1 c\u361 ? \u273 ?\u432 ?\u7907 ?c x\u243 ?a sau khi version 2 \u273 ?\u432 ?\u7907 ?c c\u244 ?ng b\u7889 ?.\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab X\u243 ?a \u7843 ?nh JPEG tr\u7843 ? HTTP {\f1 200}, x\u243 ?a b\u7843 ?n ghi Photo, file source v\u224 ? 2 variant; h\u224 ?ng \u273 ?\u7907 ?i cleanup r\u7895 ?ng.\par}
+{\pard \ql \f0 \sa0 \li360 \fi-360 \bullet \tx360\tab M\u244 ? ph\u7887 ?ng l\u7895 ?i DB b\u7857 ?ng constraint t\u7915 ? ch\u7889 ?i ghi trong schema c\u244 ? l\u7853 ?p sau b\u432 ?\u7899 ?c t\u7841 ?o file. Upload tr\u7843 ? {\f1 PHOTO_SAVE_FAILED}; s\u7889 ? file trong storage l\u224 ? 3 tr\u432 ?\u7899 ?c v\u224 ? sau l\u7895 ?i; h\u224 ?ng \u273 ?\u7907 ?i cleanup r\u7895 ?ng.\sa180\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 \outlinelevel2 \b \fs28 Tr\u7841 ?ng th\u225 ?i sau d\u7885 ?n d\u7865 ?p\par}
+{
+\trowd \trgaph120
+\clbrdrb\brdrs\cellx4320\clbrdrb\brdrs\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 H\u7841 ?ng m\u7909 ?c\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 K\u7871 ?t qu\u7843 ?\par}
+\cell}
+}
+\intbl\row}
+{
+\trowd \trgaph120
+\cellx4320\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 Photo trong schema ki\u7875 ?m th\u7917 ?\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 0\par}
+\cell}
+}
+\intbl\row}
+{
+\trowd \trgaph120
+\cellx4320\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 PhotoVariant trong schema ki\u7875 ?m th\u7917 ?\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 0\par}
+\cell}
+}
+\intbl\row}
+{
+\trowd \trgaph120
+\cellx4320\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 B\u7843 ?n ghi cleanup \u273 ?ang ch\u7901 ?\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 0\par}
+\cell}
+}
+\intbl\row}
+{
+\trowd \trgaph120
+\cellx4320\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 File c\u242 ?n trong storage t\u7841 ?m\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 0\par}
+\cell}
+}
+\intbl\row}
+{
+\trowd \trgaph120
+\cellx4320\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 Schema ki\u7875 ?m th\u7917 ?\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 \u272 ?\u227 ? x\u243 ?a\par}
+\cell}
+}
+\intbl\row}
+{
+\trowd \trgaph120
+\cellx4320\cellx8640
+\trkeep\intbl
+{
+{{\pard\intbl \ql \f0 \sa0 \li0 \fi0 Constraint m\u244 ? ph\u7887 ?ng l\u7895 ?i\par}
+\cell}
+{{\pard\intbl \qr \f0 \sa0 \li0 \fi0 \u272 ?\u227 ? x\u243 ?a\par}
+\cell}
+}
+\intbl\row}
+{\pard \ql \f0 \sa180 \li0 \fi0 \par}
+{\pard \ql \f0 \sa180 \li0 \fi0 \outlinelevel1 \b \fs32 8. C\u7845 ?u h\u236 ?nh m\u7851 ?u storage\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 C\u7845 ?u h\u236 ?nh m\u7851 ?u kh\u244 ?ng ch\u7913 ?a credential th\u7853 ?t, n\u7857 ?m trong {\f1 .env.example}:\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 \f1 # Example local storage path; use a persistent volume path in deployments.\line
+PHOTO_STORAGE_DIR=./var/photo-storage\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 Khi tri\u7875 ?n khai, c\u7847 ?n tr\u7887 ? {\f1 PHOTO_STORAGE_DIR} t\u7899 ?i th\u432 ? m\u7909 ?c ho\u7863 ?c persistent volume c\u243 ? quy\u7873 ?n ghi v\u224 ? t\u7891 ?n t\u7841 ?i xuy\u234 ?n su\u7889 ?t c\u225 ?c l\u7847 ?n restart.\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 \outlinelevel1 \b \fs32 9. L\u7879 ?nh ki\u7875 ?m th\u7917 ?\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 \f1 npm.cmd test\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 K\u7871 ?t qu\u7843 ?: 3 test \u273 ?\u7841 ?t, 0 th\u7845 ?t b\u7841 ?i. \u272 ?\u227 ? ch\u7841 ?y th\u234 ?m {\f1 node --check} cho c\u225 ?c file JavaScript li\u234 ?n quan.\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 \outlinelevel1 \b \fs32 10. Repository\par}
+{\pard \ql \f0 \sa180 \li0 \fi0 M\u227 ? ngu\u7891 ?n d\u7921 ? \u225 ?n: {\field{\*\fldinst{HYPERLINK "https://github.com/SlySib1/restaurant"}}{\fldrslt{\ul
+https://github.com/SlySib1/restaurant
+}}}
+\par}

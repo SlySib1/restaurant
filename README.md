@@ -5,12 +5,18 @@
 ## Tính năng
 
 - REST CRUD API cho món ăn, đầu bếp và nguyên liệu.
+- Đăng ký/đăng nhập CSR bằng JWT, kích hoạt tài khoản và đặt lại mật khẩu qua email.
+- MFA TOTP, vai trò RBAC (`admin`, `editor`, `viewer`) và ABAC theo người tạo nội dung.
+- Bản đăng nhập SSR dùng session lưu trong PostgreSQL, cookie HttpOnly/SameSite và CSRF token.
 - SPA dùng History API; điều hướng và gửi biểu mẫu không tải lại tài liệu.
 - Tìm món ăn theo tên, xem chi tiết món và trạng thái phục vụ.
 - Tìm kiếm basic/advanced/full-text/fuzzy, lọc và sắp xếp danh sách món ở backend.
 - Phân trang server-side: món ăn dùng số trang, đầu bếp dùng Load more, nguyên liệu dùng infinite scroll.
 - URL khôi phục từ khóa, bộ lọc, thứ tự sắp xếp, chế độ phân trang và vị trí đã xem.
 - Tải ảnh JPEG, PNG, WebP hoặc GIF (tối đa 5 MB), xem trước ảnh trước khi lưu.
+- Photo Gallery nhận 1–5 ảnh mỗi request, trả kết quả riêng cho từng tệp và tạo tối đa ba variant WebP.
+- Ảnh gallery được chuẩn hóa hướng EXIF, bỏ metadata, giới hạn 10 MB/40 triệu pixel và lưu trên local filesystem.
+- Gallery responsive dùng `srcset`/`sizes`; trang chi tiết hỗ trợ crop, xoay, lật ngang, khôi phục từ bản gốc và xóa ảnh.
 - Quan hệ nhiều-nhiều giữa món ăn với đầu bếp và nguyên liệu.
 - Xóa nguyên liệu sẽ xóa các món đang sử dụng nguyên liệu đó.
 - Xóa đầu bếp chỉ xóa các món không còn đầu bếp thay thế; món còn đầu bếp khác vẫn được giữ.
@@ -26,7 +32,7 @@
 
 ### 1. Yêu cầu
 
-- Node.js 18 trở lên (khuyến nghị bản LTS) và npm
+- Node.js 20.9 trở lên (khuyến nghị bản LTS) và npm
 - PostgreSQL hoặc dự án Supabase
 
 ### 2. Cài dependencies và cấu hình
@@ -42,12 +48,26 @@ Copy-Item .env.example .env.local
 DATABASE_URL="postgresql://<USER>:<PASSWORD>@<POOLER-HOST>:6543/postgres?pgbouncer=true"
 DIRECT_URL="postgresql://<USER>:<PASSWORD>@<POOLER-HOST>:5432/postgres"
 PORT=3000
+APP_BASE_URL="http://localhost:3000"
 SPA_ORIGINS="http://localhost:5173,http://127.0.0.1:5173"
+AUTH_JWT_SECRET="<random secret at least 32 bytes>"
+AUTH_ENCRYPTION_KEY="<base64-encoded random 32-byte key>"
+SMTP_HOST="<smtp host>"
+SMTP_PORT=587
+SMTP_SECURE=false
+SMTP_USER="<smtp username>"
+SMTP_PASSWORD="<smtp password>"
+SMTP_FROM="Bếp Nhà <no-reply@example.com>"
 ```
 
 - `DATABASE_URL`: kết nối ứng dụng tới PostgreSQL, thường dùng transaction pooler.
 - `DIRECT_URL`: kết nối dùng cho thao tác schema và migration.
 - `SPA_ORIGINS`: danh sách origin chính xác, phân tách bằng dấu phẩy, được phép gọi API khác origin. Origin gồm giao thức, hostname và cổng; ví dụ `http://localhost:5173` khác `http://localhost:3000` và `http://127.0.0.1:5173`. Không dùng `*`. Khi SPA được Express phục vụ cùng origin, có thể bỏ trống.
+- `APP_BASE_URL`: URL công khai của ứng dụng, dùng tạo liên kết kích hoạt và đặt lại mật khẩu.
+- `AUTH_JWT_SECRET`: khóa bí mật JWT, tối thiểu 32 byte. Tạo bằng `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"`.
+- `AUTH_ENCRYPTION_KEY`: khóa AES-256-GCM mã hóa secret TOTP trong database; phải là base64 của đúng 32 byte. Tạo bằng `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`. Giữ khóa này ổn định và sao lưu an toàn; mất khóa sẽ khiến secret MFA hiện có không giải mã được.
+- `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`: cấu hình SMTP để gửi email kích hoạt và đặt lại mật khẩu. Username/password có thể để trống nếu SMTP cho phép relay không xác thực.
+- `PHOTO_STORAGE_DIR` (tuỳ chọn): thư mục local filesystem bền vững cho ảnh gallery. Mặc định là `var/photo-storage` trong project và được Git bỏ qua; khi deploy, cấu hình đường dẫn trên ổ đĩa persistent bên ngoài source code.
 - Nếu mật khẩu có ký tự đặc biệt, hãy URL-encode chúng.
 - **Không commit `.env`, `.env.local`, mật khẩu hoặc chuỗi kết nối thật lên GitHub.**
 
@@ -69,7 +89,17 @@ npm run catalog:images
 
 `npm run seed` nạp/cập nhật 1.000 món ăn mẫu, 100 đầu bếp, 155 nguyên liệu cùng các liên kết hợp lệ. Script có tính lặp an toàn, cập nhật các bản ghi mẫu cùng tên và không xóa dữ liệu người dùng khác; do đó các bản ghi tạo thêm qua CRUD vẫn được giữ nguyên. Có thể chạy lại để tái tạo/đồng bộ bộ dữ liệu mẫu. Script ảnh tải ảnh mẫu còn thiếu vào `public/uploads`.
 
-### 5. Cấu hình tìm kiếm PostgreSQL
+### 5. Tạo quản trị viên đầu tiên
+
+Sau khi đồng bộ schema, chạy lệnh trong terminal tương tác:
+
+```powershell
+npm run auth:bootstrap-admin
+```
+
+Lệnh hỏi email và mật khẩu (mật khẩu được ẩn khi nhập), chỉ chạy khi chưa có admin đang hoạt động, rồi tạo admin đã bật MFA. Hãy thêm secret TOTP được in ra vào ứng dụng authenticator ngay lúc đó; secret chỉ hiện một lần. Lệnh này cần `AUTH_JWT_SECRET`, `AUTH_ENCRYPTION_KEY` và kết nối database hợp lệ.
+
+### 6. Cấu hình tìm kiếm PostgreSQL
 
 Trước khi dùng chế độ fuzzy/full-text lần đầu, cài extension và các index cần thiết:
 
@@ -79,7 +109,7 @@ npm run db:search-setup
 
 Lệnh chạy [prisma/search.sql](prisma/search.sql) trên database được cấu hình trong schema. SQL bật `pg_trgm`, tạo GIN index cho full-text với cấu hình `simple`, GIN trigram index cho tên món và các index phục vụ lọc/sắp xếp. Có thể chạy nội dung file này trong Supabase SQL Editor nếu tài khoản ứng dụng không được phép cài extension. Chỉ cần áp dụng một lần cho mỗi database; các lệnh dùng `IF NOT EXISTS`.
 
-### 6. Khởi động server
+### 7. Khởi động server
 
 ```powershell
 npm run dev
@@ -87,7 +117,7 @@ npm run dev
 npm start
 ```
 
-Mở <http://localhost:3000>. Các đường dẫn SPA truy cập trực tiếp được hỗ trợ, ví dụ `/dishes`, `/dishes/1`, `/admin/dishes`, `/admin/chefs` và `/admin/ingredients`.
+Mở <http://localhost:3000>. Các đường dẫn SPA truy cập trực tiếp được hỗ trợ, ví dụ `/dishes`, `/dishes/1`, `/gallery`, `/gallery/<photo-id>`, `/admin/dishes`, `/admin/chefs` và `/admin/ingredients`.
 
 ## REST API
 
@@ -110,6 +140,35 @@ Mọi endpoint API bắt đầu bằng `/api`. Thành công trả về HTTP 200 
 | POST | `/api/ingredients` | Tạo nguyên liệu |
 | PATCH | `/api/ingredients/:id` | Cập nhật nguyên liệu |
 | DELETE | `/api/ingredients/:id` | Xóa nguyên liệu và các món liên quan |
+| POST | `/api/auth/register` | Đăng ký editor và gửi liên kết kích hoạt |
+| POST | `/api/auth/login` | Đăng nhập CSR; trả JWT hoặc yêu cầu bước MFA |
+| POST | `/api/auth/mfa/verify` | Hoàn tất login bằng mã TOTP |
+| POST | `/api/auth/activate` | Kích hoạt tài khoản bằng token email |
+| POST | `/api/auth/resend-activation` | Gửi lại email kích hoạt nếu tài khoản chưa active |
+| POST | `/api/auth/password-reset/request` | Gửi email đặt lại mật khẩu |
+| POST | `/api/auth/password-reset/confirm` | Đặt mật khẩu mới bằng token email |
+| GET | `/api/auth/me` | Đọc tài khoản hiện tại từ Bearer JWT |
+| POST | `/api/auth/mfa/setup` | Tạo secret/URI để thêm vào ứng dụng authenticator |
+| POST | `/api/auth/mfa/enable` | Xác minh TOTP và bật MFA |
+| POST | `/api/auth/mfa/disable` | Tắt MFA sau khi xác minh mật khẩu + TOTP (không áp dụng admin) |
+| POST | `/api/auth/logout` | Vô hiệu hóa các JWT hiện hành của tài khoản |
+| GET | `/api/photos` | Gallery có phân trang |
+| GET | `/api/photos/:id` | Chi tiết ảnh và các variant hiện hành |
+| POST | `/api/photos` | Upload 1–5 ảnh bằng multipart field `images`; response có kết quả từng tệp |
+| PATCH | `/api/photos/:id` | Cập nhật tiêu đề/alt hoặc tạo phiên bản ảnh đã crop, xoay, lật/khôi phục |
+| DELETE | `/api/photos/:id` | Gỡ ảnh, metadata và xếp các key file vào hàng đợi dọn |
+
+Media được phục vụ tại `/media/photos/:id/source.webp` và `/media/photos/:id/v<version>/<width>.webp`. Mỗi ảnh được chuẩn hóa thành bản gốc WebP đã bỏ metadata, sau đó server tạo các variant tối đa rộng 480, 960 và 1600 pixel (không phóng to ảnh nhỏ). Database chỉ lưu storage key tương đối; endpoint media tra metadata trước khi đọc file. Variant có URL versioned và `Cache-Control: public, max-age=31536000, immutable`.
+
+Các thao tác ghi menu/gallery yêu cầu `Authorization: Bearer <JWT>`; đăng ký, kích hoạt, login, reset mật khẩu và MFA có các endpoint công khai/được bảo vệ riêng. Access token sống 15 phút và SPA giữ token trong bộ nhớ của tab, không lưu vào `localStorage`. JWT dùng `authVersion` để vô hiệu hóa sau khi đổi mật khẩu hoặc đăng xuất. Khi người dùng bật MFA, login trả challenge 5 phút và chỉ phát access token sau khi xác minh TOTP. Secret MFA được mã hóa AES-256-GCM trong database. TOTP tương thích ứng dụng authenticator theo chuẩn 6 chữ số/30 giây.
+
+Các trang SSR độc lập ở `/ssr/login`, `/ssr/mfa`, `/ssr/dashboard` và `/ssr/admin`. Session opaque được lưu dưới dạng hash trong PostgreSQL; cookie `HttpOnly`, `SameSite=Lax`, `Secure` khi chạy production. Biểu mẫu SSR có CSRF token. SSR dùng cùng tài khoản và mật khẩu với CSR nhưng quản lý session riêng.
+
+RBAC cấp role `admin`, `editor`, `viewer` và permissions. Đăng ký mới nhận role `editor`; editor chỉ tạo/sửa/xóa bản ghi do mình tạo và chỉ quản lý ảnh gallery do mình tải lên (ABAC theo `createdById`). Xóa đầu bếp/nguyên liệu chỉ dành cho admin vì có thể xóa các món liên quan. Admin quản lý toàn bộ nội dung và bắt buộc bật MFA. Role `viewer` chỉ có quyền đọc API công khai.
+
+Gallery nhận JPEG, PNG và WebP, tối đa 10 MB và 40 triệu pixel cho mỗi ảnh. Một request chứa tối đa 5 ảnh; ảnh sai định dạng, hỏng, quá dung lượng hoặc quá số pixel bị từ chối riêng, các ảnh hợp lệ khác vẫn được lưu. Giới hạn parser multipart cứng là 20 MB/tệp để bảo vệ server. Mỗi ảnh được ghi file trước, sau đó mới commit metadata; nếu ghi DB lỗi, server xóa file mới hoặc lưu key vào `PhotoCleanup`. Khi xóa/chỉnh sửa, key cũ được đưa vào hàng đợi trước khi dọn; lỗi dọn được báo rõ và có thể thử lại bằng `npm run photos:cleanup`.
+
+Ảnh gốc chuẩn hóa được giữ riêng với variant. Mỗi lần chỉnh sửa tạo version mới từ bản gốc, kiểm tra crop nằm trong bounds và chỉ nhận góc 0/90/180/270 độ; khi version mới đã commit, variant cũ được xếp hàng dọn. Trình chỉnh sửa có xem trước trên browser; các file công bố vẫn được xử lý lại ở server và không chứa EXIF.
 
 Endpoint danh sách nhận `page`, `pageSize` (mặc định 24, tối đa 1008), `q`, `sort`; endpoint món còn nhận `mode`, `category`, `minPrice`, `maxPrice`, `available`. Kết quả danh sách có dạng `data: { items, total, page, pageSize, totalPages, hasNextPage }`; danh sách món bổ sung `categories`.
 
@@ -150,17 +209,23 @@ Khi CORS lỗi, chi tiết thường xuất hiện trong **Developer Tools → C
 
 ## Mô hình dữ liệu
 
-- `Dish`: `id`, `name`, `description`, `price`, `category`, `available`, `imageUrl`, `createdAt`
-- `Chef`: `id`, `name`, `specialty`, `imageUrl`, `createdAt`
-- `Ingredient`: `id`, `name`, `unit`, `imageUrl`, `createdAt`
+- `Dish`, `Chef`, `Ingredient`, `Photo`: các trường nội dung hiện có, cùng `createdById` để áp dụng ABAC.
+- `User`, `Role`, `Permission`, `UserRole`, `RolePermission`: tài khoản và quyền truy cập RBAC.
+- `AuthToken`: token một lần cho kích hoạt tài khoản/đặt lại mật khẩu.
+- `AuthSession`: session SSR và CSRF token.
+- `User.lastTotpStep`: chặn phát lại cùng một mã TOTP trong một time step.
+- `Photo`: title, alt text, storage key bản gốc chuẩn hóa, kích thước gốc và version chỉnh sửa hiện hành.
+- `PhotoVariant`: version, kích thước, MIME, byte size và storage key cho từng file WebP.
+- `PhotoCleanup`: các storage key cần xóa lại khi filesystem tạm thời không sẵn sàng.
 - Món ăn ↔ đầu bếp: nhiều-nhiều; quan hệ biểu thị đầu bếp có thể chế biến món.
 - Món ăn ↔ nguyên liệu: nhiều-nhiều.
 
 ## Ảnh
 
 - Ảnh mẫu và ảnh tải lên được lưu trong `public/uploads`; database lưu URL tương đối, ví dụ `/uploads/dish-01.jpg`.
+- Ảnh của Photo Gallery nằm trong `PHOTO_STORAGE_DIR`, tách khỏi thư mục public và mã nguồn; database chỉ lưu key tương đối như `photos/<id>/v1/480.webp`.
 - Ảnh mẫu được commit cùng project để hoạt động sau khi clone; nguồn tham khảo nằm ở `public/uploads/attribution.json`.
-- Ảnh tải lên qua quản trị không được commit mặc định. Nếu deploy trên ổ đĩa tạm hoặc nhiều server, hãy dùng dịch vụ lưu trữ ảnh bền vững.
+- Ảnh tải lên qua quản trị không được commit mặc định. Gallery hiện dùng local filesystem cho một web server; cấu hình volume bền vững để giữ dữ liệu sau redeploy. Với nhiều server, cần thay adapter filesystem bằng object storage dùng chung.
 
 ## Scripts
 
@@ -172,9 +237,14 @@ Khi CORS lỗi, chi tiết thường xuất hiện trong **Developer Tools → C
 | `npm run seed` | Nạp/cập nhật dữ liệu mẫu |
 | `npm run db:search-setup` | Cài extension và index tìm kiếm PostgreSQL |
 | `npm run catalog:images` | Tải và gán ảnh mẫu còn thiếu |
+| `npm run photos:cleanup` | Thử dọn lại storage key còn trong `PhotoCleanup` |
+| `npm run auth:bootstrap-admin` | Tạo admin đầu tiên tương tác, MFA bắt buộc |
+| `npm test` | Chạy kiểm thử auth, MFA và xử lý ảnh/storage |
 
 ## Bảo mật và giới hạn
 
-- Các route quản trị hiện chưa có đăng nhập hoặc phân quyền. Không đưa ứng dụng lên môi trường công khai trước khi bổ sung xác thực và bảo vệ thao tác quản trị.
+- Cấu hình đủ secret và SMTP trước khi dùng activation/password reset. Không commit `.env.local`, SMTP password, JWT key hoặc encryption key.
+- SPA giữ JWT trong memory của tab; rate limiter đăng nhập hiện dùng memory cục bộ. Triển khai nhiều instance cần bổ sung rate-limit store dùng chung và kế hoạch vận hành token/session phù hợp.
+- Các endpoint đọc menu/gallery và media hiện công khai; các thao tác ghi/xóa đã được bảo vệ bởi JWT, RBAC và ABAC. Bảo vệ admin dashboard SSR bằng session riêng.
 - Ảnh tải lên được lưu trên ổ đĩa cục bộ; cần thay bằng object storage khi triển khai theo kiểu nhiều server hoặc ổ đĩa ephemeral.
 - Chưa có giỏ hàng, đơn hàng, thanh toán, tồn kho thực tế hoặc lịch sử phân công đầu bếp theo từng lần chế biến.

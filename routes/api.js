@@ -176,6 +176,7 @@ router.post('/dishes', uploadImageApi, asyncRoute(async (req, res) => {
     dish = await prisma.$transaction(async (tx) => tx.dish.create({
       data: {
         ...fields,
+        createdById: req.auth.id,
         imageUrl: imageUrlForUpload(req.file),
         chefs: { connect: chefIds.map((id) => ({ id })) },
         ingredients: { connect: ingredientIds.map((id) => ({ id })) }
@@ -284,7 +285,7 @@ router.post('/chefs', uploadImageApi, asyncRoute(async (req, res) => {
   let chef;
   try {
     chef = await prisma.chef.create({
-      data: { ...fields, imageUrl: imageUrlForUpload(req.file) },
+      data: { ...fields, createdById: req.auth.id, imageUrl: imageUrlForUpload(req.file) },
       include: { dishes: true }
     });
   } catch (error) {
@@ -394,7 +395,7 @@ router.post('/ingredients', uploadImageApi, asyncRoute(async (req, res) => {
   let ingredient;
   try {
     ingredient = await prisma.ingredient.create({
-      data: { ...fields, imageUrl: imageUrlForUpload(req.file) },
+      data: { ...fields, createdById: req.auth.id, imageUrl: imageUrlForUpload(req.file) },
       include: { dishes: true }
     });
   } catch (error) {

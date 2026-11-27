@@ -9,16 +9,20 @@ datasource db {
 }
 
 model Dish {
-  id          Int      @id @default(autoincrement())
+  id          Int          @id @default(autoincrement())
   name        String
   description String
   price       Float
   category    String
   imageUrl    String?
-  available   Boolean  @default(true)
-  createdAt   DateTime @default(now())
+  available   Boolean      @default(true)
+  createdAt   DateTime     @default(now())
+  createdById String?
+  createdBy   User?        @relation("DishCreator", fields: [createdById], references: [id], onDelete: SetNull)
   chefs       Chef[]       @relation("DishChefs")
   ingredients Ingredient[] @relation("DishIngredients")
+
+  @@index([createdById])
 }
 
 model Chef {
@@ -27,7 +31,11 @@ model Chef {
   specialty String
   imageUrl  String?
   createdAt DateTime @default(now())
+  createdById String?
+  createdBy User?    @relation("ChefCreator", fields: [createdById], references: [id], onDelete: SetNull)
   dishes    Dish[]   @relation("DishChefs")
+
+  @@index([createdById])
 }
 
 model Ingredient {
@@ -36,5 +44,143 @@ model Ingredient {
   unit      String
   imageUrl  String?
   createdAt DateTime @default(now())
+  createdById String?
+  createdBy User?    @relation("IngredientCreator", fields: [createdById], references: [id], onDelete: SetNull)
   dishes    Dish[]   @relation("DishIngredients")
+
+  @@index([createdById])
+}
+
+model Photo {
+  id             String         @id @default(uuid())
+  title          String
+  altText        String         @default("")
+  sourceKey      String         @unique
+  width          Int
+  height         Int
+  currentVersion Int            @default(1)
+  cropLeft       Int?
+  cropTop        Int?
+  cropWidth      Int?
+  cropHeight     Int?
+  rotation       Int            @default(0)
+  flipped        Boolean        @default(false)
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  createdById    String?
+  createdBy      User?          @relation("PhotoCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  variants       PhotoVariant[]
+
+  @@index([createdAt, id])
+  @@index([createdById])
+}
+
+model PhotoVariant {
+  id         Int      @id @default(autoincrement())
+  photoId    String
+  version    Int
+  width      Int
+  height     Int
+  mimeType   String   @default("image/webp")
+  byteSize   Int
+  storageKey String   @unique
+  createdAt  DateTime @default(now())
+  photo      Photo    @relation(fields: [photoId], references: [id], onDelete: Cascade)
+
+  @@unique([photoId, version, width])
+  @@index([photoId, version])
+}
+
+model PhotoCleanup {
+  id         Int      @id @default(autoincrement())
+  storageKey String   @unique
+  attempts   Int      @default(0)
+  lastError  String?
+  createdAt  DateTime @default(now())
+}
+
+model User {
+  id                    String       @id @default(uuid())
+  email                 String       @unique
+  passwordHash          String
+  isActive              Boolean      @default(false)
+  totpSecret            String?
+  pendingTotpSecret     String?
+  mfaEnabled            Boolean      @default(false)
+  lastTotpStep          BigInt?
+  authVersion           Int          @default(0)
+  createdAt             DateTime     @default(now())
+  updatedAt             DateTime     @updatedAt
+  roles                 UserRole[]
+  tokens                AuthToken[]
+  sessions              AuthSession[]
+  dishes                Dish[]       @relation("DishCreator")
+  chefs                 Chef[]       @relation("ChefCreator")
+  ingredients           Ingredient[] @relation("IngredientCreator")
+  photos                Photo[]      @relation("PhotoCreator")
+}
+
+model Role {
+  id          Int              @id @default(autoincrement())
+  name        String           @unique
+  users       UserRole[]
+  permissions RolePermission[]
+}
+
+model Permission {
+  id    Int              @id @default(autoincrement())
+  code  String           @unique
+  roles RolePermission[]
+}
+
+model UserRole {
+  userId String
+  roleId Int
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role   Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+  @@index([roleId])
+}
+
+model RolePermission {
+  roleId       Int
+  permissionId Int
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@index([permissionId])
+}
+
+model AuthToken {
+  id        String        @id @default(uuid())
+  userId    String
+  tokenHash String        @unique
+  kind      AuthTokenKind
+  expiresAt DateTime
+  createdAt DateTime      @default(now())
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, kind])
+  @@index([expiresAt])
+}
+
+model AuthSession {
+  id          String   @id @default(uuid())
+  userId      String?
+  tokenHash   String   @unique
+  csrfToken   String
+  mfaVerified Boolean  @default(false)
+  expiresAt   DateTime
+  createdAt   DateTime @default(now())
+  user        User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@index([expiresAt])
+}
+
+enum AuthTokenKind {
+  ACTIVATION
+  PASSWORD_RESET
 }
