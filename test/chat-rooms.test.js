@@ -17,10 +17,10 @@ test('default chat rooms are created idempotently', async () => {
 
   assert.equal(CHAT_ROOMS.length, 2);
   assert.deepEqual(CHAT_ROOMS.map((room) => room.slug), [
-    'bep-phuc-vu', 'thu-ngan-quan-ly'
+    'general', 'kitchen'
   ]);
   assert.deepEqual(upserts.map(({ where }) => where.slug), [
-    'bep-phuc-vu', 'thu-ngan-quan-ly', 'bep-phuc-vu', 'thu-ngan-quan-ly'
+    'general', 'kitchen', 'general', 'kitchen'
   ]);
   assert.ok(upserts.every(({ update }) => Object.keys(update).length === 0));
   assert.ok(upserts.every(({ create }) => create.slug && create.name));

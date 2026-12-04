@@ -4,83 +4,126 @@ const { randomUUID } = require('node:crypto');
 const { createChatMessage } = require('../chat/messages');
 
 function createMemoryPrisma() {
-  let nextId = 1;
+  const rooms = new Map([
+    [randomUUID(), { lastSequence: 0n }],
+    [randomUUID(), { lastSequence: 0n }]
+  ]);
   const rows = [];
   const uploads = new Map();
+  const roomIds = [...rooms.keys()];
+  let committed = false;
 
   const prisma = {
     chatMessage: {
       async findUnique({ where }) {
-        return rows.find((row) => row.clientMsgId === where.clientMsgId) || null;
+        const key = where.roomId_clientMessageId;
+        const row = rows.find((item) =>
+          item.roomId === key.roomId && item.clientMessageId === key.clientMessageId
+        );
+        return row || null;
       }
     },
     async $transaction(callback) {
-      return callback({
+      const transactionRooms = new Map([...rooms].map(([id, room]) => [id, { ...room }]));
+      const transactionUploads = new Map([...uploads].map(([id, upload]) => [id, { ...upload }]));
+      const transactionRows = rows.slice();
+      const result = await callback({
         chatUpload: {
-          async updateMany({ where }) {
-            const upload = uploads.get(where.id);
-            if (!upload || upload.status !== where.status || upload.expiresAt <= where.expiresAt.gt) {
+          async updateMany({ where, data }) {
+            const upload = transactionUploads.get(where.id);
+            if (!upload ||
+                upload.attachedAt !== where.attachedAt ||
+                upload.cleanupStartedAt !== where.cleanupStartedAt ||
+                upload.expiresAt <= where.expiresAt.gt) {
               return { count: 0 };
             }
-            upload.status = 'ATTACHED';
-            upload.attachedAt = new Date();
+            upload.attachedAt = data.attachedAt;
             return { count: 1 };
+          }
+        },
+        chatRoom: {
+          async update({ where, data }) {
+            const room = transactionRooms.get(where.id);
+            if (!room) throw new Error('Room not found');
+            room.lastSequence += BigInt(data.lastSequence.increment);
+            return { lastSequence: room.lastSequence };
           }
         },
         chatMessage: {
           async create({ data }) {
-            const row = { ...data, id: nextId, createdAt: new Date() };
-            nextId += 1;
-            rows.push(row);
+            const row = {
+              ...data,
+              id: randomUUID(),
+              createdAt: new Date()
+            };
+            transactionRows.push(row);
             return row;
           }
         }
       });
+
+      rooms.clear();
+      for (const [id, room] of transactionRooms) rooms.set(id, room);
+      uploads.clear();
+      for (const [id, upload] of transactionUploads) uploads.set(id, upload);
+      rows.splice(0, rows.length, ...transactionRows);
+      committed = true;
+      return result;
     }
   };
 
-  return { prisma, rows, uploads };
+  return { prisma, rooms, rows, uploads, roomIds, wasCommitted: () => committed };
 }
 
 function addPendingUpload(uploads, { expired = false } = {}) {
   const id = randomUUID();
   uploads.set(id, {
     id,
-    status: 'PENDING',
     attachedAt: null,
+    cleanupStartedAt: null,
     expiresAt: new Date(Date.now() + (expired ? -60_000 : 20 * 60 * 1000))
   });
   return id;
 }
 
-test('stores an auto-increment id, sanitized HTML and room_slug', async () => {
-  const { prisma, rows } = createMemoryPrisma();
-  const result = await createChatMessage(prisma, {
-    room_slug: 'bep-phuc-vu',
-    client_msg_id: randomUUID(),
-    sender_name: '  Bếp trưởng ',
-    body: '<p><strong>Cháy</strong><script>alert(1)</script></p>'
-  });
+function messageInput(roomId, overrides = {}) {
+  return {
+    roomId,
+    clientMessageId: randomUUID(),
+    senderName: 'Bếp',
+    content: { ops: [{ insert: 'Xin chào\n', attributes: { bold: true } }] },
+    ...overrides
+  };
+}
+
+test('stores sanitized Delta content with a room-specific sequence', async () => {
+  const { prisma, rows, roomIds } = createMemoryPrisma();
+  const result = await createChatMessage(prisma, messageInput(roomIds[0], {
+    senderName: '  Bếp trưởng ',
+    content: {
+      ops: [
+        { insert: 'Cháy', attributes: { bold: true, color: 'red' } },
+        { insert: '\n' }
+      ]
+    }
+  }));
+  const next = await createChatMessage(prisma, messageInput(roomIds[1]));
 
   assert.equal(result.created, true);
-  assert.equal(result.message.id, 1);
-  assert.equal(result.message.room_slug, 'bep-phuc-vu');
-  assert.equal(result.message.sender_name, 'Bếp trưởng');
-  assert.equal(result.message.body_sanitized, '<p><strong>Cháy</strong></p>');
-  assert.equal(result.message.attachment_id, null);
-  assert.equal(result.message.attachment_url, null);
-  assert.equal(rows.length, 1);
+  assert.equal(result.message.sequence, '1');
+  assert.equal(result.message.roomId, roomIds[0]);
+  assert.equal(result.message.senderName, 'Bếp trưởng');
+  assert.deepEqual(result.message.content, {
+    ops: [{ insert: 'Cháy', attributes: { bold: true } }, { insert: '\n' }]
+  });
+  assert.equal(result.message.imageUrl, null);
+  assert.equal(next.message.sequence, '1');
+  assert.equal(rows.length, 2);
 });
 
-test('retries with the same client_msg_id reuse the persisted message', async () => {
-  const { prisma, rows } = createMemoryPrisma();
-  const input = {
-    room_slug: 'thu-ngan-quan-ly',
-    client_msg_id: randomUUID(),
-    sender_name: 'Thu ngân',
-    body: '<p>Xin chào</p>'
-  };
-
+test('retries with the same idempotency key reuse the persisted message', async () => {
+  const { prisma, rows, roomIds } = createMemoryPrisma();
+  const input = messageInput(roomIds[0]);
   const first = await createChatMessage(prisma, input);
   const retry = await createChatMessage(prisma, input);
 
@@ -90,94 +133,90 @@ test('retries with the same client_msg_id reuse the persisted message', async ()
   assert.equal(rows.length, 1);
 });
 
-test('does not reuse a client_msg_id for different content or a different room', async () => {
-  const { prisma } = createMemoryPrisma();
-  const client_msg_id = randomUUID();
-  await createChatMessage(prisma, {
-    room_slug: 'bep-phuc-vu',
-    client_msg_id,
-    sender_name: 'Bếp',
-    body: '<p>Tin đầu</p>'
-  });
+test('rejects idempotency-key reuse with different content but scopes keys per room', async () => {
+  const { prisma, roomIds } = createMemoryPrisma();
+  const input = messageInput(roomIds[0]);
+  await createChatMessage(prisma, input);
 
   await assert.rejects(
-    createChatMessage(prisma, {
-      room_slug: 'bep-phuc-vu',
-      client_msg_id,
-      sender_name: 'Bếp',
-      body: '<p>Tin khác</p>'
-    }),
+    createChatMessage(prisma, messageInput(roomIds[0], {
+      clientMessageId: input.clientMessageId,
+      content: { ops: [{ insert: 'Different content\n' }] }
+    })),
     { code: 'IDEMPOTENCY_CONFLICT', status: 409 }
   );
-  await assert.rejects(
-    createChatMessage(prisma, {
-      room_slug: 'thu-ngan-quan-ly',
-      client_msg_id,
-      sender_name: 'Bếp',
-      body: '<p>Tin đầu</p>'
-    }),
-    { code: 'IDEMPOTENCY_CONFLICT', status: 409 }
-  );
+  const otherRoom = await createChatMessage(prisma, messageInput(roomIds[1], {
+    clientMessageId: input.clientMessageId
+  }));
+  assert.equal(otherRoom.created, true);
 });
 
-test('an attachment can be attached once and only while pending', async () => {
-  const { prisma, rows, uploads } = createMemoryPrisma();
-  const attachment_id = addPendingUpload(uploads);
+test('an image can be attached once and only before expiry', async () => {
+  const { prisma, rows, uploads, roomIds } = createMemoryPrisma();
+  const imageUploadId = addPendingUpload(uploads);
 
-  const sent = await createChatMessage(prisma, {
-    room_slug: 'bep-phuc-vu',
-    client_msg_id: randomUUID(),
-    sender_name: 'Bếp',
-    body: '',
-    attachment_id
-  });
-  assert.equal(sent.message.attachment_id, attachment_id);
-  assert.equal(sent.message.attachment_url, `/media/chat/${attachment_id}.webp`);
-  assert.equal(uploads.get(attachment_id).status, 'ATTACHED');
+  const sent = await createChatMessage(prisma, messageInput(roomIds[0], {
+    content: { ops: [{ insert: '\n' }] },
+    imageUploadId
+  }));
+  assert.equal(sent.message.imageUrl, `/media/chat/${imageUploadId}.webp`);
+  assert.ok(uploads.get(imageUploadId).attachedAt);
   assert.equal(rows.length, 1);
 
   await assert.rejects(
-    createChatMessage(prisma, {
-      room_slug: 'bep-phuc-vu',
-      client_msg_id: randomUUID(),
-      sender_name: 'Bếp',
-      body: '',
-      attachment_id
-    }),
-    { code: 'ATTACHMENT_UNAVAILABLE', status: 409 }
+    createChatMessage(prisma, messageInput(roomIds[0], {
+      content: { ops: [{ insert: '\n' }] },
+      imageUploadId
+    })),
+    { code: 'IMAGE_UPLOAD_UNAVAILABLE', status: 409 }
+  );
+  await assert.rejects(
+    createChatMessage(prisma, messageInput(roomIds[0], {
+      content: { ops: [{ insert: 'Expired\n' }] },
+      imageUploadId: addPendingUpload(uploads, { expired: true })
+    })),
+    { code: 'IMAGE_UPLOAD_UNAVAILABLE', status: 409 }
   );
 });
 
-test('expired pending attachments are rejected', async () => {
-  const { prisma, uploads } = createMemoryPrisma();
-  const attachment_id = addPendingUpload(uploads, { expired: true });
+test('a concurrent retry of an attached image returns the committed message', async () => {
+  const { prisma, rows, uploads, roomIds } = createMemoryPrisma();
+  const input = messageInput(roomIds[0], {
+    content: { ops: [{ insert: 'Image\n' }] },
+    imageUploadId: addPendingUpload(uploads)
+  });
+  const committed = await createChatMessage(prisma, input);
+  let lookups = 0;
+  const racingPrisma = {
+    chatMessage: {
+      async findUnique() {
+        lookups += 1;
+        return lookups === 1 ? null : rows[0];
+      }
+    },
+    async $transaction() {
+      throw Object.assign(new Error('The competing request attached this upload first.'), {
+        code: 'IMAGE_UPLOAD_UNAVAILABLE'
+      });
+    }
+  };
 
-  await assert.rejects(
-    createChatMessage(prisma, {
-      room_slug: 'bep-phuc-vu',
-      client_msg_id: randomUUID(),
-      sender_name: 'Bếp',
-      body: 'Còn hạn?',
-      attachment_id
-    }),
-    { code: 'ATTACHMENT_UNAVAILABLE', status: 409 }
-  );
+  const retry = await createChatMessage(racingPrisma, input);
+  assert.equal(retry.created, false);
+  assert.equal(retry.message.id, committed.message.id);
+  assert.equal(rows.length, 1);
 });
 
-test('rejects empty messages, invalid keys and unknown rooms', async () => {
-  const { prisma } = createMemoryPrisma();
-  const base = { room_slug: 'bep-phuc-vu', sender_name: 'Bếp', body: '' };
-
+test('rejects empty messages and invalid idempotency keys', async () => {
+  const { prisma, roomIds } = createMemoryPrisma();
   await assert.rejects(
-    createChatMessage(prisma, { ...base, client_msg_id: randomUUID() }),
+    createChatMessage(prisma, messageInput(roomIds[0], {
+      content: { ops: [{ insert: '\n' }] }
+    })),
     { code: 'EMPTY_MESSAGE' }
   );
   await assert.rejects(
-    createChatMessage(prisma, { ...base, client_msg_id: 'not-a-uuid', body: '<p>x</p>' }),
+    createChatMessage(prisma, messageInput(roomIds[0], { clientMessageId: 'not-a-uuid' })),
     { code: 'INVALID_MESSAGE_ID' }
-  );
-  await assert.rejects(
-    createChatMessage(prisma, { ...base, room_slug: 'Bad Slug', client_msg_id: randomUUID(), body: '<p>x</p>' }),
-    { code: 'INVALID_ROOM' }
   );
 });

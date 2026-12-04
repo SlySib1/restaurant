@@ -7,39 +7,52 @@ const { attachChatWebSocket } = require('../chat/websocket');
 
 function createMemoryPrisma({ failWrites = false } = {}) {
   const rooms = [
-    { slug: 'bep-phuc-vu', name: 'Bếp & Phục vụ' },
-    { slug: 'thu-ngan-quan-ly', name: 'Thu ngân & Quản lý' }
+    { id: randomUUID(), slug: 'general', name: 'Phòng chung', lastSequence: 0n },
+    { id: randomUUID(), slug: 'kitchen', name: 'Phòng bếp', lastSequence: 0n }
   ];
   const rows = [];
-  let nextId = 1;
   let committed = false;
 
   const prisma = {
     chatRoom: {
       async findUnique({ where }) {
-        return rooms.find((room) => room.slug === where.slug) || null;
+        return rooms.find((room) => room.id === where.id) || null;
       }
     },
     chatMessage: {
       async findUnique({ where }) {
-        return rows.find((row) => row.clientMsgId === where.clientMsgId) || null;
+        const key = where.roomId_clientMessageId;
+        return rows.find((row) =>
+          row.roomId === key.roomId && row.clientMessageId === key.clientMessageId
+        ) || null;
       }
     },
     async $transaction(callback) {
       if (failWrites) throw new Error('Injected database write failure.');
+      const roomCopies = rooms.map((room) => ({ ...room }));
+      const stagedRows = rows.slice();
       const result = await callback({
         chatUpload: {
           async updateMany() { return { count: 0 }; }
         },
+        chatRoom: {
+          async update({ where, data }) {
+            const room = roomCopies.find((item) => item.id === where.id);
+            if (!room) throw new Error('Room not found');
+            room.lastSequence += BigInt(data.lastSequence.increment);
+            return { lastSequence: room.lastSequence };
+          }
+        },
         chatMessage: {
           async create({ data }) {
-            const row = { ...data, id: nextId, createdAt: new Date() };
-            nextId += 1;
-            rows.push(row);
+            const row = { ...data, id: randomUUID(), createdAt: new Date() };
+            stagedRows.push(row);
             return row;
           }
         }
       });
+      rooms.splice(0, rooms.length, ...roomCopies);
+      rows.splice(0, rows.length, ...stagedRows);
       committed = true;
       return result;
     }
@@ -106,11 +119,11 @@ async function start(t, options) {
   return { ...memory, url };
 }
 
-test('rooms are joined by slug, isolated and persisted before broadcast', async (t) => {
+test('rooms are isolated and messages are persisted before one-time broadcast', async (t) => {
   const { rooms, rows, wasCommitted, url } = await start(t);
-  const first = await connect(url);
-  const second = await connect(url);
-  const sameRoom = await connect(url);
+  const [first, second, sameRoom] = await Promise.all([
+    connect(url), connect(url), connect(url)
+  ]);
   t.after(() => {
     first.terminate();
     second.terminate();
@@ -120,84 +133,95 @@ test('rooms are joined by slug, isolated and persisted before broadcast', async 
   const secondEvents = observe(second);
   const sameRoomEvents = observe(sameRoom);
 
+  const clientMessageId = randomUUID();
   first.send(JSON.stringify({
     type: 'message:send',
-    room_slug: rooms[0].slug,
-    client_msg_id: randomUUID(),
-    sender_name: 'A',
-    body: '<p>Chưa tham gia</p>'
+    roomId: rooms[0].id,
+    clientMessageId,
+    senderName: 'A',
+    content: { ops: [{ insert: 'Chưa tham gia\n' }] }
   }));
   assert.equal((await firstEvents.waitFor((event) =>
     event.type === 'error' && event.code === 'ROOM_NOT_JOINED'
   )).code, 'ROOM_NOT_JOINED');
 
-  first.send(JSON.stringify({ type: 'room:join', room_slug: 'Bad Slug' }));
+  first.send(JSON.stringify({ type: 'room:join', roomId: 'invalid' }));
   assert.equal((await firstEvents.waitFor((event) =>
     event.type === 'error' && event.code === 'INVALID_ROOM'
   )).code, 'INVALID_ROOM');
 
-  first.send(JSON.stringify({ type: 'room:join', room_slug: 'khong-ton-tai' }));
+  first.send(JSON.stringify({ type: 'room:join', roomId: randomUUID() }));
   assert.equal((await firstEvents.waitFor((event) =>
     event.type === 'error' && event.code === 'ROOM_NOT_FOUND'
   )).code, 'ROOM_NOT_FOUND');
 
-  first.send(JSON.stringify({ type: 'room:join', room_slug: rooms[0].slug }));
-  second.send(JSON.stringify({ type: 'room:join', room_slug: rooms[1].slug }));
-  sameRoom.send(JSON.stringify({ type: 'room:join', room_slug: rooms[0].slug }));
+  first.send(JSON.stringify({ type: 'room:join', roomId: rooms[0].id }));
+  second.send(JSON.stringify({ type: 'room:join', roomId: rooms[1].id }));
+  sameRoom.send(JSON.stringify({ type: 'room:join', roomId: rooms[0].id }));
   const joined = await Promise.all([
     firstEvents.waitFor((event) => event.type === 'room:joined'),
     secondEvents.waitFor((event) => event.type === 'room:joined'),
     sameRoomEvents.waitFor((event) => event.type === 'room:joined')
   ]);
-  assert.deepEqual(joined.map((event) => event.room.slug), [
-    'bep-phuc-vu', 'thu-ngan-quan-ly', 'bep-phuc-vu'
+  assert.deepEqual(joined.map((event) => event.room.id), [
+    rooms[0].id, rooms[1].id, rooms[0].id
   ]);
 
-  const client_msg_id = randomUUID();
   first.send(JSON.stringify({
     type: 'message:send',
-    room_slug: rooms[0].slug,
-    client_msg_id,
-    sender_name: 'A',
-    body: '<p>Chỉ phòng bếp</p>'
+    roomId: rooms[0].id,
+    clientMessageId,
+    senderName: 'A',
+    content: {
+      ops: [{ insert: 'Chỉ phòng chung\n', attributes: { bold: true } }]
+    }
   }));
   const ack = await firstEvents.waitFor((event) =>
-    event.type === 'message:ack' && event.client_msg_id === client_msg_id
+    event.type === 'message:ack' && event.clientMessageId === clientMessageId
+  );
+  const newMessage = await sameRoomEvents.waitFor((event) =>
+    event.type === 'message:new' && event.message.clientMessageId === clientMessageId
   );
   assert.equal(wasCommitted(), true);
-  assert.equal(ack.message.client_msg_id, client_msg_id);
-  assert.equal(ack.message.room_slug, 'bep-phuc-vu');
-  assert.equal(ack.message.body_sanitized, '<p>Chỉ phòng bếp</p>');
-  await sameRoomEvents.waitFor((event) =>
-    event.type === 'message:new' && event.message.client_msg_id === client_msg_id
-  );
+  assert.equal(newMessage.message.sequence, '1');
+  assert.deepEqual(ack.message.content, {
+    ops: [
+      { insert: 'Chỉ phòng chung', attributes: { bold: true } },
+      { insert: '\n' }
+    ]
+  });
   await new Promise((resolve) => setTimeout(resolve, 50));
-
   assert.equal(rows.length, 1);
-  assert.equal(rows[0].roomSlug, 'bep-phuc-vu');
+  assert.equal(rows[0].roomId, rooms[0].id);
   assert.equal(secondEvents.events.some((event) =>
-    event.type === 'message:new' && event.message.client_msg_id === client_msg_id
+    event.type === 'message:new' && event.message.clientMessageId === clientMessageId
   ), false);
 
   sameRoom.send(JSON.stringify({
     type: 'message:send',
-    room_slug: 'bep-phuc-vu',
-    client_msg_id,
-    sender_name: 'A',
-    body: '<p>Chỉ phòng bếp</p>'
+    roomId: rooms[0].id,
+    clientMessageId,
+    senderName: 'A',
+    content: {
+      ops: [{ insert: 'Chỉ phòng chung\n', attributes: { bold: true } }]
+    }
   }));
   const retryAck = await sameRoomEvents.waitFor((event) =>
-    event.type === 'message:ack' && event.client_msg_id === client_msg_id
+    event.type === 'message:ack' && event.clientMessageId === clientMessageId
   );
+  await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(retryAck.message.id, ack.message.id);
   assert.equal(rows.length, 1);
+  assert.equal(sameRoomEvents.events.filter((event) =>
+    event.type === 'message:new' && event.message.clientMessageId === clientMessageId
+  ).length, 1);
 
   first.send(JSON.stringify({
     type: 'message:send',
-    room_slug: 'thu-ngan-quan-ly',
-    client_msg_id: randomUUID(),
-    sender_name: 'A',
-    body: '<p>Không được phép</p>'
+    roomId: rooms[1].id,
+    clientMessageId: randomUUID(),
+    senderName: 'A',
+    content: { ops: [{ insert: 'Không được phép\n' }] }
   }));
   assert.equal((await firstEvents.waitFor((event) =>
     event.type === 'error' && event.code === 'ROOM_NOT_JOINED'
@@ -207,10 +231,10 @@ test('rooms are joined by slug, isolated and persisted before broadcast', async 
   await firstEvents.waitFor((event) => event.type === 'room:left');
   first.send(JSON.stringify({
     type: 'message:send',
-    room_slug: rooms[0].slug,
-    client_msg_id: randomUUID(),
-    sender_name: 'A',
-    body: '<p>Sau khi rời phòng</p>'
+    roomId: rooms[0].id,
+    clientMessageId: randomUUID(),
+    senderName: 'A',
+    content: { ops: [{ insert: 'Sau khi rời phòng\n' }] }
   }));
   assert.equal((await firstEvents.waitFor((event) =>
     event.type === 'error' && event.code === 'ROOM_NOT_JOINED'
@@ -228,20 +252,20 @@ test('a failed database write is reported and never broadcast to the room', asyn
   const senderEvents = observe(sender);
   const peerEvents = observe(peer);
 
-  sender.send(JSON.stringify({ type: 'room:join', room_slug: rooms[0].slug }));
-  peer.send(JSON.stringify({ type: 'room:join', room_slug: rooms[0].slug }));
+  sender.send(JSON.stringify({ type: 'room:join', roomId: rooms[0].id }));
+  peer.send(JSON.stringify({ type: 'room:join', roomId: rooms[0].id }));
   await Promise.all([
     senderEvents.waitFor((event) => event.type === 'room:joined'),
     peerEvents.waitFor((event) => event.type === 'room:joined')
   ]);
 
-  const client_msg_id = randomUUID();
+  const clientMessageId = randomUUID();
   sender.send(JSON.stringify({
     type: 'message:send',
-    room_slug: rooms[0].slug,
-    client_msg_id,
-    sender_name: 'A',
-    body: '<p>Không được phát khi DB lỗi</p>'
+    roomId: rooms[0].id,
+    clientMessageId,
+    senderName: 'A',
+    content: { ops: [{ insert: 'Không phát khi DB lỗi\n' }] }
   }));
 
   assert.equal((await senderEvents.waitFor((event) =>
@@ -250,6 +274,6 @@ test('a failed database write is reported and never broadcast to the room', asyn
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(rows.length, 0);
   assert.equal(peerEvents.events.some((event) =>
-    event.type === 'message:new' && event.message.client_msg_id === client_msg_id
+    event.type === 'message:new' && event.message.clientMessageId === clientMessageId
   ), false);
 });

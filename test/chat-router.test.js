@@ -8,36 +8,43 @@ const { createChatRouter } = require('../routes/chat');
 
 function createMemoryPrisma() {
   const rooms = [
-    { slug: 'bep-phuc-vu', name: 'Bếp & Phục vụ' },
-    { slug: 'thu-ngan-quan-ly', name: 'Thu ngân & Quản lý' }
+    { id: randomUUID(), slug: 'general', name: 'Phòng chung', lastSequence: 3n },
+    { id: randomUUID(), slug: 'kitchen', name: 'Phòng bếp', lastSequence: 1n }
   ];
   const messages = [
-    { id: 1, roomSlug: 'bep-phuc-vu', senderName: 'Bếp', bodySanitized: '<p>Một</p>' },
-    { id: 2, roomSlug: 'bep-phuc-vu', senderName: 'Bếp', bodySanitized: '<p>Hai</p>' },
-    { id: 3, roomSlug: 'bep-phuc-vu', senderName: 'Phục vụ', bodySanitized: '<p>Ba</p>' },
-    { id: 4, roomSlug: 'thu-ngan-quan-ly', senderName: 'Thu ngân', bodySanitized: '<p>Bốn</p>' }
+    { roomId: rooms[0].id, sequence: 1n, senderName: 'Bếp', content: { ops: [{ insert: 'Một\n' }] } },
+    { roomId: rooms[0].id, sequence: 2n, senderName: 'Bếp', content: { ops: [{ insert: 'Hai\n' }] } },
+    { roomId: rooms[0].id, sequence: 3n, senderName: 'Phục vụ', content: { ops: [{ insert: 'Ba\n' }] } },
+    { roomId: rooms[1].id, sequence: 1n, senderName: 'Thu ngân', content: { ops: [{ insert: 'Bốn\n' }] } }
   ].map((message, index) => ({
     ...message,
-    clientMsgId: randomUUID(),
-    attachmentId: null,
+    id: randomUUID(),
+    clientMessageId: randomUUID(),
+    imageUploadId: null,
     createdAt: new Date(Date.UTC(2026, 0, index + 1))
   }));
-
   const prisma = {
     chatRoom: {
       async upsert() {},
       async findMany() { return rooms; },
       async findUnique({ where }) {
-        return rooms.find((room) => room.slug === where.slug) || null;
+        return rooms.find((room) => room.id === where.id) || null;
       }
     },
     chatMessage: {
       async findMany({ where, orderBy, take }) {
-        let rows = messages.filter((message) => message.roomSlug === where.roomSlug);
-        if (where.id?.gt !== undefined) rows = rows.filter((message) => message.id > where.id.gt);
-        if (where.id?.lt !== undefined) rows = rows.filter((message) => message.id < where.id.lt);
-        rows.sort((left, right) => left.id - right.id);
-        if (orderBy.id === 'desc') rows.reverse();
+        let rows = messages.filter((message) => message.roomId === where.roomId);
+        if (where.sequence?.gt !== undefined) {
+          rows = rows.filter((message) => message.sequence > where.sequence.gt);
+        }
+        if (where.sequence?.lte !== undefined) {
+          rows = rows.filter((message) => message.sequence <= where.sequence.lte);
+        }
+        if (where.sequence?.lt !== undefined) {
+          rows = rows.filter((message) => message.sequence < where.sequence.lt);
+        }
+        rows.sort((left, right) => left.sequence < right.sequence ? -1 : 1);
+        if (orderBy.sequence === 'desc') rows.reverse();
         return rows.slice(0, take);
       }
     }
@@ -57,52 +64,54 @@ async function createServer(prisma) {
   return server;
 }
 
-test('history pages by auto-increment id and isolates rooms by slug', async (t) => {
-  const { prisma } = createMemoryPrisma();
+test('history pages by room-specific sequence and isolates rooms', async (t) => {
+  const { prisma, rooms } = createMemoryPrisma();
   const server = await createServer(prisma);
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const baseUrl = `http://127.0.0.1:${server.address().port}/api/chat`;
+  const general = rooms[0].id;
 
-  const newest = await (await fetch(`${baseUrl}/rooms/bep-phuc-vu/messages?limit=2`)).json();
-  assert.deepEqual(newest.data.items.map((message) => message.id), [2, 3]);
+  const newest = await (await fetch(`${baseUrl}/rooms/${general}/messages?limit=2`)).json();
+  assert.deepEqual(newest.data.items.map((message) => message.sequence), ['2', '3']);
   assert.equal(newest.data.hasMore, true);
-  assert.ok(newest.data.items.every((message) => message.room_slug === 'bep-phuc-vu'));
+  assert.ok(newest.data.items.every((message) => message.roomId === general));
 
-  const older = await (await fetch(`${baseUrl}/rooms/bep-phuc-vu/messages?before_id=2&limit=2`)).json();
-  assert.deepEqual(older.data.items.map((message) => message.id), [1]);
+  const older = await (await fetch(`${baseUrl}/rooms/${general}/messages?before=2&limit=2`)).json();
+  assert.deepEqual(older.data.items.map((message) => message.sequence), ['1']);
   assert.equal(older.data.hasMore, false);
 
-  const catchUp = await (await fetch(`${baseUrl}/rooms/bep-phuc-vu/messages?after_id=0&limit=2`)).json();
-  assert.deepEqual(catchUp.data.items.map((message) => message.id), [1, 2]);
+  const catchUp = await (await fetch(`${baseUrl}/rooms/${general}/messages?after=0&through=3&limit=2`)).json();
+  assert.deepEqual(catchUp.data.items.map((message) => message.sequence), ['1', '2']);
   assert.equal(catchUp.data.hasMore, true);
 
-  const nextCatchUp = await (await fetch(`${baseUrl}/rooms/bep-phuc-vu/messages?after_id=2&limit=2`)).json();
-  assert.deepEqual(nextCatchUp.data.items.map((message) => message.id), [3]);
+  const nextCatchUp = await (await fetch(`${baseUrl}/rooms/${general}/messages?after=2&through=3&limit=2`)).json();
+  assert.deepEqual(nextCatchUp.data.items.map((message) => message.sequence), ['3']);
   assert.equal(nextCatchUp.data.hasMore, false);
 
-  const isolated = await (await fetch(`${baseUrl}/rooms/thu-ngan-quan-ly/messages?limit=50`)).json();
-  assert.deepEqual(isolated.data.items.map((message) => message.id), [4]);
-  assert.ok(isolated.data.items.every((message) => message.room_slug === 'thu-ngan-quan-ly'));
+  const isolated = await (await fetch(`${baseUrl}/rooms/${rooms[1].id}/messages?limit=50`)).json();
+  assert.deepEqual(isolated.data.items.map((message) => message.content.ops[0].insert), ['Bốn\n']);
+  assert.ok(isolated.data.items.every((message) => message.roomId === rooms[1].id));
 });
 
-test('rejects invalid cursors, invalid slugs and unknown rooms', async (t) => {
+test('rejects invalid cursors, invalid room IDs and unknown rooms', async (t) => {
   const { prisma } = createMemoryPrisma();
   const server = await createServer(prisma);
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const baseUrl = `http://127.0.0.1:${server.address().port}/api/chat`;
+  const roomId = randomUUID();
 
-  const both = await fetch(`${baseUrl}/rooms/bep-phuc-vu/messages?before_id=3&after_id=1`);
+  const both = await fetch(`${baseUrl}/rooms/${roomId}/messages?before=3&after=1`);
   assert.equal(both.status, 400);
   assert.equal((await both.json()).error.code, 'INVALID_CURSOR');
 
-  const badCursor = await fetch(`${baseUrl}/rooms/bep-phuc-vu/messages?after_id=abc`);
+  const badCursor = await fetch(`${baseUrl}/rooms/${roomId}/messages?after=abc`);
   assert.equal((await badCursor.json()).error.code, 'INVALID_CURSOR');
 
-  const badSlug = await fetch(`${baseUrl}/rooms/${encodeURIComponent('../etc')}/messages`);
-  assert.equal(badSlug.status, 400);
-  assert.equal((await badSlug.json()).error.code, 'INVALID_ROOM');
+  const badRoomId = await fetch(`${baseUrl}/rooms/not-a-uuid/messages`);
+  assert.equal(badRoomId.status, 400);
+  assert.equal((await badRoomId.json()).error.code, 'INVALID_ROOM');
 
-  const missing = await fetch(`${baseUrl}/rooms/khong-ton-tai/messages`);
+  const missing = await fetch(`${baseUrl}/rooms/${roomId}/messages`);
   assert.equal(missing.status, 404);
   assert.equal((await missing.json()).error.code, 'ROOM_NOT_FOUND');
 });

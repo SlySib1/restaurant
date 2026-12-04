@@ -1,96 +1,96 @@
-const { ChatInputError, isRoomSlug, normalizeDisplayName, sanitizeBody } = require('./content');
-
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const { isDeepStrictEqual } = require('node:util');
+const { ChatInputError, hasVisibleText, normalizeDisplayName, sanitizeDelta } = require('./content');
 
 function serializeMessage(message) {
   return {
     id: message.id,
-    room_slug: message.roomSlug,
-    client_msg_id: message.clientMsgId,
-    sender_name: message.senderName,
-    body_sanitized: message.bodySanitized,
-    attachment_id: message.attachmentId,
-    attachment_url: message.attachmentId ? `/media/chat/${message.attachmentId}.webp` : null,
-    created_at: message.createdAt.toISOString()
+    roomId: message.roomId,
+    sequence: message.sequence.toString(),
+    clientMessageId: message.clientMessageId,
+    senderName: message.senderName,
+    content: message.content,
+    imageUrl: message.imageUploadId ? `/media/chat/${message.imageUploadId}.webp` : null,
+    createdAt: message.createdAt.toISOString()
   };
 }
 
-function messageMatches(message, input) {
-  return message.roomSlug === input.roomSlug &&
-    message.senderName === input.senderName &&
-    message.bodySanitized === input.bodySanitized &&
-    message.attachmentId === input.attachmentId;
+function messageMatches(message, senderName, content, imageUploadId) {
+  return message.senderName === senderName &&
+    isDeepStrictEqual(message.content, content) &&
+    message.imageUploadId === imageUploadId;
 }
 
 async function createChatMessage(prisma, rawInput) {
-  const input = {
-    roomSlug: rawInput.room_slug ?? rawInput.roomSlug,
-    clientMsgId: rawInput.client_msg_id ?? rawInput.clientMsgId,
-    senderName: rawInput.sender_name ?? rawInput.senderName,
-    body: rawInput.body ?? rawInput.body_sanitized,
-    attachmentId: rawInput.attachment_id ?? rawInput.attachmentId ?? null
-  };
+  const senderName = normalizeDisplayName(rawInput.senderName);
+  const content = sanitizeDelta(rawInput.content);
+  const clientMessageId = rawInput.clientMessageId;
+  const imageUploadId = rawInput.imageUploadId || null;
 
-  if (!isRoomSlug(input.roomSlug)) {
-    throw new ChatInputError(400, 'INVALID_ROOM', 'Phòng chat không hợp lệ.');
-  }
-  if (typeof input.clientMsgId !== 'string' || !UUID_PATTERN.test(input.clientMsgId)) {
+  if (typeof clientMessageId !== 'string' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(clientMessageId)) {
     throw new ChatInputError(400, 'INVALID_MESSAGE_ID', 'Mã tin nhắn không hợp lệ.');
   }
-  if (input.attachmentId !== null &&
-      (typeof input.attachmentId !== 'string' || !UUID_PATTERN.test(input.attachmentId))) {
-    throw new ChatInputError(400, 'INVALID_ATTACHMENT', 'Ảnh đính kèm không hợp lệ.');
-  }
-
-  const body = sanitizeBody(input.body);
-  const message = {
-    roomSlug: input.roomSlug,
-    clientMsgId: input.clientMsgId,
-    senderName: normalizeDisplayName(input.senderName),
-    bodySanitized: body.html,
-    attachmentId: input.attachmentId
-  };
-  if (!body.textLength && !message.attachmentId) {
+  if (!hasVisibleText(content) && !imageUploadId) {
     throw new ChatInputError(400, 'EMPTY_MESSAGE', 'Hãy nhập nội dung hoặc đính kèm ảnh.');
   }
 
-  const findExisting = () => prisma.chatMessage.findUnique({ where: { clientMsgId: message.clientMsgId } });
-  const returnExistingOrConflict = (existing) => {
+  const where = { roomId_clientMessageId: { roomId: rawInput.roomId, clientMessageId } };
+  const findExisting = () => prisma.chatMessage.findUnique({
+    where,
+    include: { imageUpload: { select: { id: true } } }
+  });
+  const returnExistingOrConflict = async (existing) => {
     if (!existing) return null;
-    if (!messageMatches(existing, message)) {
+    if (!messageMatches(existing, senderName, content, imageUploadId)) {
       throw new ChatInputError(409, 'IDEMPOTENCY_CONFLICT', 'Mã này đã được dùng cho nội dung khác.');
     }
     return existing;
   };
 
-  const existing = returnExistingOrConflict(await findExisting());
+  const existing = await returnExistingOrConflict(await findExisting());
   if (existing) return { message: serializeMessage(existing), created: false };
 
   try {
-    const created = await prisma.$transaction(async (transaction) => {
-      if (message.attachmentId) {
-        // Ảnh pending chỉ được gắn đúng một lần và chỉ khi còn hạn.
+    const message = await prisma.$transaction(async (transaction) => {
+      if (imageUploadId) {
         const attached = await transaction.chatUpload.updateMany({
           where: {
-            id: message.attachmentId,
-            status: 'PENDING',
+            id: imageUploadId,
+            attachedAt: null,
+            cleanupStartedAt: null,
             expiresAt: { gt: new Date() }
           },
-          data: { status: 'ATTACHED', attachedAt: new Date() }
+          data: { attachedAt: new Date() }
         });
         if (attached.count !== 1) {
-          throw new ChatInputError(409, 'ATTACHMENT_UNAVAILABLE', 'Ảnh tải lên đã hết hạn hoặc đã được sử dụng.');
+          throw new ChatInputError(409, 'IMAGE_UPLOAD_UNAVAILABLE', 'Ảnh tải lên đã hết hạn hoặc đã được sử dụng.');
         }
       }
 
-      // Server ghi xong vào CSDL rồi mới trả về cho lớp WebSocket phát tin.
-      return transaction.chatMessage.create({ data: message });
+      const room = await transaction.chatRoom.update({
+        where: { id: rawInput.roomId },
+        data: { lastSequence: { increment: 1 } },
+        select: { lastSequence: true }
+      });
+
+      return transaction.chatMessage.create({
+        data: {
+          roomId: rawInput.roomId,
+          sequence: room.lastSequence,
+          clientMessageId,
+          senderName,
+          content,
+          imageUploadId
+        },
+        include: { imageUpload: { select: { id: true } } }
+      });
     });
-    return { message: serializeMessage(created), created: true };
+    return { message: serializeMessage(message), created: true };
   } catch (error) {
-    if (error.code !== 'P2002') throw error;
-    const duplicate = returnExistingOrConflict(await findExisting());
-    if (duplicate) return { message: serializeMessage(duplicate), created: false };
+    if (error.code === 'P2002' || error.code === 'IMAGE_UPLOAD_UNAVAILABLE') {
+      const duplicate = await returnExistingOrConflict(await findExisting());
+      if (duplicate) return { message: serializeMessage(duplicate), created: false };
+    }
     throw error;
   }
 }

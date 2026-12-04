@@ -1,0 +1,64 @@
+{
+  "checkedAt": "2026-12-04T18:41:37+07:00",
+  "prismaClientGenerate": "passed",
+  "unitTests": {
+    "passed": 22,
+    "failed": 0
+  },
+  "demoSeed": {
+    "command": "npm run chat:demo-seed",
+    "messagesCreated": 4,
+    "imageCreated": 1,
+    "idempotentRerun": "passed: all records reused without duplicates",
+    "imageStorageKey": "chat/a11d1a7c-c915-4c54-bb5b-f37535bff8f4.webp",
+    "imageDatabaseBytes": 84,
+    "imageFileBytes": 84
+  },
+  "liveServer": {
+    "url": "http://127.0.0.1:3999",
+    "chatRoomsApiStatus": 200,
+    "chatPageStatus": 200,
+    "rooms": {
+      "general": {
+        "messageCount": 7,
+        "lastSequence": "7"
+      },
+      "kitchen": {
+        "messageCount": 2,
+        "lastSequence": "2"
+      }
+    },
+    "seedDemoMessages": {
+      "general": 3,
+      "kitchen": 1
+    },
+    "apiHistory": "passed: all four seeded markers returned under their correct room",
+    "unsafeContent": "passed: script literal remained text and javascript: link attribute was removed",
+    "multiTabSameRoom": "passed: two general tabs received the same live message",
+    "crossRoomIsolation": "passed: kitchen tab did not receive the general message",
+    "reloadHistory": "passed after joining the room again",
+    "serverRestart": "passed: API returned HTTP 200 and seeded DB counts/sequences remained unchanged",
+    "networkDisconnectCatchUp": "not verified: browser offline simulation did not close the active WebSocket"
+  },
+  "imageStorage": {
+    "attachedImageCount": 2,
+    "images": [
+      {
+        "databaseByteSize": 76,
+        "fileByteSize": 76,
+        "sizeMatch": true
+      },
+      {
+        "databaseByteSize": 84,
+        "fileByteSize": 84,
+        "sizeMatch": true
+      }
+    ]
+  },
+  "liveDemoMessage": "LIVE-DEMO 2026-12-04T10:40:49.900Z same-room realtime",
+  "videoEvidence": {
+    "created": false,
+    "reason": "No successful browser video with the required Network panel was produced; user can follow manual-evidence-runbook-vi.md to record it."
+  },
+  "databaseChanges": "four idempotent evidence messages and one generated WebP upload added; no migration or db push"
+}

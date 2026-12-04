@@ -7,6 +7,7 @@
     "start": "node app.js",
     "dev": "nodemon app.js",
     "test": "node --test",
+    "chat:demo-seed": "node scripts/seed-chat-demo.js",
     "prisma": "node scripts/prisma.js",
     "seed": "node scripts/prisma.js db seed",
     "db:search-setup": "node scripts/prisma.js db execute --file prisma/search.sql --schema prisma/schema.prisma",

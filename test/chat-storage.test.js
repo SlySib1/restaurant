@@ -70,8 +70,13 @@ test('expired pending uploads are removed from storage and the database', async 
   const deleted = [];
   const prisma = {
     chatUpload: {
+      async updateMany({ where }) {
+        assert.equal(where.attachedAt, null);
+        assert.equal(where.cleanupStartedAt, null);
+        return { count: 1 };
+      },
       async findMany({ where }) {
-        assert.equal(where.status, 'PENDING');
+        assert.equal(where.attachedAt, null);
         return [{ id: stored.id }];
       },
       async deleteMany({ where }) {

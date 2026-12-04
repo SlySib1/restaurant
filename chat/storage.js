@@ -112,18 +112,23 @@ async function deleteChatImage(id) {
 
 // Dọn ảnh pending chưa gắn tin nhắn quá hạn, cả trong CSDL lẫn kho lưu trữ.
 async function cleanupExpiredChatUploads(prisma) {
-  const expired = await prisma.chatUpload.findMany({
-    where: { status: 'PENDING', expiresAt: { lt: new Date() } },
-    select: { id: true }
+  const now = new Date();
+  await prisma.chatUpload.updateMany({
+    where: { attachedAt: null, cleanupStartedAt: null, expiresAt: { lt: now } },
+    data: { cleanupStartedAt: now }
   });
 
   let deleted = 0;
   const failures = [];
-  for (const upload of expired) {
+  const pending = await prisma.chatUpload.findMany({
+    where: { cleanupStartedAt: { not: null }, attachedAt: null },
+    select: { id: true }
+  });
+  for (const upload of pending) {
     try {
       await deleteChatImage(upload.id);
       const result = await prisma.chatUpload.deleteMany({
-        where: { id: upload.id, status: 'PENDING' }
+        where: { id: upload.id, attachedAt: null, cleanupStartedAt: { not: null } }
       });
       deleted += result.count;
     } catch (error) {
