@@ -99,6 +99,47 @@ model PhotoCleanup {
   createdAt  DateTime @default(now())
 }
 
+model ChatRoom {
+  id           String        @id @default(uuid())
+  slug         String        @unique
+  name         String
+  lastSequence BigInt        @default(0)
+  createdAt    DateTime      @default(now())
+  messages     ChatMessage[]
+}
+
+model ChatMessage {
+  id              String      @id @default(uuid())
+  roomId          String
+  sequence        BigInt
+  clientMessageId String
+  senderName      String
+  content         Json
+  imageUploadId   String?     @unique
+  createdAt       DateTime    @default(now())
+  room            ChatRoom    @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  imageUpload     ChatUpload? @relation(fields: [imageUploadId], references: [id], onDelete: Restrict)
+
+  @@unique([roomId, sequence])
+  @@unique([roomId, clientMessageId])
+}
+
+model ChatUpload {
+  id         String       @id @default(uuid())
+  storageKey String       @unique
+  mimeType   String
+  byteSize   Int
+  width      Int
+  height     Int
+  createdAt  DateTime     @default(now())
+  expiresAt  DateTime
+  attachedAt DateTime?
+  cleanupStartedAt DateTime?
+  message    ChatMessage?
+
+  @@index([cleanupStartedAt, expiresAt])
+}
+
 model User {
   id                    String       @id @default(uuid())
   email                 String       @unique

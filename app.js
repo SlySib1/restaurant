@@ -1,12 +1,17 @@
 require('dotenv').config({ path: ['.env.local', '.env'] });
+const http = require('http');
 const express = require('express');
 const path = require('path');
+const prisma = require('./auth/prisma');
 const { router: apiRouter, ApiError } = require('./routes/api');
+const { createChatMediaRouter, createChatRouter } = require('./routes/chat');
 const { router: photoRouter, mediaRouter } = require('./routes/photos');
 const { router: authRouter } = require('./routes/auth');
 const { router: ssrAuthRouter } = require('./routes/ssr-auth');
 const { AuthError } = require('./auth/errors');
 const { createApiSecurityMiddleware } = require('./auth/api-middleware');
+const { ChatInputError } = require('./chat/content');
+const { attachChatWebSocket } = require('./chat/websocket');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -23,6 +28,7 @@ app.use((req, res, next) => {
   res.set('Referrer-Policy', 'no-referrer');
   return next();
 });
+app.use('/vendor/quill', express.static(path.join(__dirname, 'node_modules', 'quill', 'dist')));
 
 app.use('/api', (req, res, next) => {
   const origin = req.get('Origin');
@@ -71,6 +77,7 @@ app.use('/api', (req, res, next) => {
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: false, limit: '10kb' }));
 app.use('/api/auth', authRouter);
+app.use('/api/chat', createChatRouter(prisma));
 app.use('/api', createApiSecurityMiddleware());
 app.use('/api', apiRouter);
 app.use('/api', photoRouter);
@@ -90,7 +97,7 @@ app.use('/api', (error, req, res, next) => {
       error: { code: 'VALIDATION_FAILED', message: 'Nội dung JSON không hợp lệ.' }
     });
   }
-  if (error instanceof ApiError || error instanceof AuthError) {
+  if (error instanceof ApiError || error instanceof AuthError || error instanceof ChatInputError) {
     const responseError = {
       code: error.code,
       message: error.message
@@ -120,6 +127,7 @@ app.use('/ssr', (error, req, res, next) => {
   return res.status(500).send('Không thể hoàn thành yêu cầu xác thực.');
 });
 
+app.use('/media/chat', createChatMediaRouter(prisma));
 app.use('/media', mediaRouter);
 app.use(express.static(publicDirectory, { index: false }));
 
@@ -130,6 +138,12 @@ app.get(/.*/, (req, res) => {
   return res.sendFile(path.join(publicDirectory, 'index.html'));
 });
 
-app.listen(PORT, () => {
-  console.log(`Server đang chạy tại http://localhost:${PORT}`);
-});
+if (require.main === module) {
+  const server = http.createServer(app);
+  attachChatWebSocket(server, { prisma, allowedOrigins: allowedSpaOrigins });
+  server.listen(PORT, () => {
+    console.log(`Server đang chạy tại http://localhost:${PORT}`);
+  });
+}
+
+module.exports = { app };

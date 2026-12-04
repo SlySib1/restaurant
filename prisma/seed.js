@@ -1,4 +1,5 @@
 const { Prisma, PrismaClient } = require('@prisma/client');
+const { ensureChatRooms } = require('./chat-rooms');
 const prisma = new PrismaClient();
 
 const chefs = [
@@ -301,6 +302,8 @@ async function ensureNamedRecords(model, records) {
 }
 
 async function main() {
+  await ensureChatRooms(prisma);
+
   if (recipes.length !== 1000 || chefs.length !== 100 || ingredients.length < 100) {
     throw new Error('Danh mục mẫu cần đúng 1000 món, 100 đầu bếp và ít nhất 100 nguyên liệu.');
   }

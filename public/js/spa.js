@@ -1,3 +1,5 @@
+import { renderChatPage } from './chat.js';
+
 const main = document.querySelector('#app-main');
 const toast = document.querySelector('#app-toast');
 const apiRoot = `${(window.APP_CONFIG?.apiBaseUrl || window.location.origin).replace(/\/+$/, '')}/api`;
@@ -5,6 +7,7 @@ let routeVersion = 0;
 let toastTimer;
 let listObserver;
 let activeList;
+let activeChatCleanup;
 let accessToken = null;
 let currentUser = null;
 let mfaChallenge = null;
@@ -154,6 +157,7 @@ function renderNotFound() {
 function routeFromLocation() {
   const pathname = decodeURIComponent(window.location.pathname);
   const query = new URLSearchParams(window.location.search);
+  if (pathname === '/chat') return { name: 'chat' };
   if (pathname === '/login') return { name: 'auth-login' };
   if (pathname === '/register') return { name: 'auth-register' };
   if (pathname === '/activate') return { name: 'auth-activate', token: query.get('token') || '' };
@@ -1261,8 +1265,16 @@ function renderAuthRoute(route, version) {
 async function renderRoute() {
   listObserver?.disconnect();
   activeList = null;
+  activeChatCleanup?.();
+  activeChatCleanup = null;
   const version = ++routeVersion;
   const route = routeFromLocation();
+  if (route.name === 'chat') {
+    const cleanup = await renderChatPage(main, () => version === routeVersion);
+    if (version === routeVersion) activeChatCleanup = cleanup;
+    else cleanup();
+    return;
+  }
   if (route.name.startsWith('auth-')) return renderAuthRoute(route, version);
   if (route.name === 'not-found') return renderNotFound();
   if (route.name === 'dish-list') return renderDishList(version, route.query);

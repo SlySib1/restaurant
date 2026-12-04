@@ -14,6 +14,9 @@
 - Phân trang server-side: món ăn dùng số trang, đầu bếp dùng Load more, nguyên liệu dùng infinite scroll.
 - URL khôi phục từ khóa, bộ lọc, thứ tự sắp xếp, chế độ phân trang và vị trí đã xem.
 - Tải ảnh JPEG, PNG, WebP hoặc GIF (tối đa 5 MB), xem trước ảnh trước khi lưu.
+- Chat realtime tại `/chat` với phòng chung và phòng bếp; lịch sử từng phòng lưu trong PostgreSQL.
+- Chat dùng WebSocket, sequence theo phòng, idempotency key và đồng bộ phần bị bỏ lỡ khi kết nối lại.
+- Trình soạn thảo Quill lưu Delta đã được server lọc; ảnh chat giới hạn 5 MB, xác thực/chuẩn hóa bằng Sharp và lưu trên persistent storage.
 - Photo Gallery nhận 1–5 ảnh mỗi request, trả kết quả riêng cho từng tệp và tạo tối đa ba variant WebP.
 - Ảnh gallery được chuẩn hóa hướng EXIF, bỏ metadata, giới hạn 10 MB/40 triệu pixel và lưu trên local filesystem.
 - Gallery responsive dùng `srcset`/`sizes`; trang chi tiết hỗ trợ crop, xoay, lật ngang, khôi phục từ bản gốc và xóa ảnh.
@@ -25,7 +28,7 @@
 ## Công nghệ
 
 - Node.js, Express 5, Prisma ORM, PostgreSQL (hỗ trợ Supabase)
-- Multer để tiếp nhận và xác thực ảnh
+- Multer, Sharp, `ws@8.23.1` (MIT) và Quill `2.0.2` (BSD-3-Clause) cho upload ảnh, xử lý ảnh và chat realtime
 - HTML, CSS và JavaScript thuần cho SPA
 
 ## Cài đặt và chạy
@@ -78,7 +81,11 @@ npm run prisma -- db push
 npm run prisma -- generate
 ```
 
-`db push` đồng bộ schema với database hiện tại. Không reset database đang có dữ liệu cần giữ.
+Với database mới, dùng `db push` để tạo schema rồi generate Prisma Client. Luôn đọc cảnh báo trước khi xác nhận thay đổi.
+
+Database legacy đã có các bảng tài khoản/token được đồng bộ bằng script bổ sung `prisma/manual-migrations/20261204_preserve_legacy_schema.sql`. Script này giữ nguyên cột và bảng legacy, thêm schema hiện tại, đồng thời chuyển trạng thái xác minh và role cũ sang mô hình mới. Đây là script một lần, không chạy lại.
+
+Trên database legacy này, không chạy `db push`: Prisma có thể đề xuất xóa các bảng/cột legacy còn được giữ lại. Hai phòng chat được tạo idempotent khi API liệt kê phòng.
 
 ### 4. Dữ liệu mẫu (tuỳ chọn)
 
@@ -157,6 +164,15 @@ Mọi endpoint API bắt đầu bằng `/api`. Thành công trả về HTTP 200 
 | POST | `/api/photos` | Upload 1–5 ảnh bằng multipart field `images`; response có kết quả từng tệp |
 | PATCH | `/api/photos/:id` | Cập nhật tiêu đề/alt hoặc tạo phiên bản ảnh đã crop, xoay, lật/khôi phục |
 | DELETE | `/api/photos/:id` | Gỡ ảnh, metadata và xếp các key file vào hàng đợi dọn |
+| GET | `/api/chat/rooms` | Danh sách hai phòng mặc định |
+| GET | `/api/chat/rooms/:roomId/messages` | Lịch sử có cursor `after`, `before`, `through` và phân trang |
+| POST | `/api/chat/uploads` | Tải một ảnh chat tạm bằng multipart field `image` |
+
+WebSocket dùng endpoint `/ws/chat` với JSON event `room:join`, `room:leave` và `message:send`; máy chủ trả `room:joined`, `message:ack`, `message:new` hoặc `error`. Mỗi kết nối chỉ tham gia một phòng tại một thời điểm. Tin nhắn chỉ được phát sau khi transaction PostgreSQL commit; khóa `(roomId, clientMessageId)` chống tạo bản ghi trùng khi retry. Client dùng sequence để lấy bù lịch sử sau reconnect và loại sự kiện lặp.
+
+Nội dung tin nhắn lưu theo Quill Delta, chỉ giữ văn bản, bold, italic, danh sách và link HTTP(S); server loại định dạng ngoài allowlist và từ chối embed. Giao diện dựng nội dung bằng DOM text node, không render HTML do người dùng gửi. Chat không yêu cầu đăng nhập theo phạm vi đề bài.
+
+Ảnh chat được Sharp giải mã và chuẩn hóa WebP, giới hạn 5 MB/20 triệu pixel; tệp tạm chưa gắn tin nhắn hết hạn sau 24 giờ và được dọn định kỳ. Ảnh nằm trong `PHOTO_STORAGE_DIR/chat` (mặc định `var/photo-storage/chat`), do đó khi deploy cần cấu hình ổ đĩa persistent giống ảnh gallery.
 
 Media được phục vụ tại `/media/photos/:id/source.webp` và `/media/photos/:id/v<version>/<width>.webp`. Mỗi ảnh được chuẩn hóa thành bản gốc WebP đã bỏ metadata, sau đó server tạo các variant tối đa rộng 480, 960 và 1600 pixel (không phóng to ảnh nhỏ). Database chỉ lưu storage key tương đối; endpoint media tra metadata trước khi đọc file. Variant có URL versioned và `Cache-Control: public, max-age=31536000, immutable`.
 
