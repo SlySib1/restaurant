@@ -72,45 +72,45 @@ CREATE TABLE "PhotoCleanup" (
     CONSTRAINT "PhotoCleanup_pkey" PRIMARY KEY ("id")
 );
 
+-- CreateEnum
+CREATE TYPE "ChatUploadStatus" AS ENUM ('PENDING', 'ATTACHED');
+
 -- CreateTable
-CREATE TABLE "ChatRoom" (
-    "id" TEXT NOT NULL,
+CREATE TABLE "chat_rooms" (
     "slug" TEXT NOT NULL,
     "name" TEXT NOT NULL,
-    "lastSequence" BIGINT NOT NULL DEFAULT 0,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-    CONSTRAINT "ChatRoom_pkey" PRIMARY KEY ("id")
+    CONSTRAINT "chat_rooms_pkey" PRIMARY KEY ("slug")
 );
 
 -- CreateTable
-CREATE TABLE "ChatMessage" (
-    "id" TEXT NOT NULL,
-    "roomId" TEXT NOT NULL,
-    "sequence" BIGINT NOT NULL,
-    "clientMessageId" TEXT NOT NULL,
-    "senderName" TEXT NOT NULL,
-    "content" JSONB NOT NULL,
-    "imageUploadId" TEXT,
-    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+CREATE TABLE "chat_messages" (
+    "id" SERIAL NOT NULL,
+    "room_slug" TEXT NOT NULL,
+    "client_msg_id" TEXT NOT NULL,
+    "sender_name" TEXT NOT NULL,
+    "body_sanitized" TEXT NOT NULL,
+    "attachment_id" TEXT,
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-    CONSTRAINT "ChatMessage_pkey" PRIMARY KEY ("id")
+    CONSTRAINT "chat_messages_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
-CREATE TABLE "ChatUpload" (
+CREATE TABLE "chat_uploads" (
     "id" TEXT NOT NULL,
-    "storageKey" TEXT NOT NULL,
-    "mimeType" TEXT NOT NULL,
-    "byteSize" INTEGER NOT NULL,
+    "storage_key" TEXT NOT NULL,
+    "mime_type" TEXT NOT NULL,
+    "byte_size" INTEGER NOT NULL,
     "width" INTEGER NOT NULL,
     "height" INTEGER NOT NULL,
-    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "expiresAt" TIMESTAMP(3) NOT NULL,
-    "attachedAt" TIMESTAMP(3),
-    "cleanupStartedAt" TIMESTAMP(3),
+    "status" "ChatUploadStatus" NOT NULL DEFAULT 'PENDING',
+    "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "expires_at" TIMESTAMP(3) NOT NULL,
+    "attached_at" TIMESTAMP(3),
 
-    CONSTRAINT "ChatUpload_pkey" PRIMARY KEY ("id")
+    CONSTRAINT "chat_uploads_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -192,22 +192,19 @@ CREATE UNIQUE INDEX "PhotoVariant_photoId_version_width_key" ON "PhotoVariant"("
 CREATE UNIQUE INDEX "PhotoCleanup_storageKey_key" ON "PhotoCleanup"("storageKey");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "ChatRoom_slug_key" ON "ChatRoom"("slug");
+CREATE UNIQUE INDEX "chat_messages_client_msg_id_key" ON "chat_messages"("client_msg_id");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "ChatMessage_imageUploadId_key" ON "ChatMessage"("imageUploadId");
+CREATE UNIQUE INDEX "chat_messages_attachment_id_key" ON "chat_messages"("attachment_id");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "ChatMessage_roomId_sequence_key" ON "ChatMessage"("roomId", "sequence");
+CREATE INDEX "chat_messages_room_slug_id_idx" ON "chat_messages"("room_slug", "id");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "ChatMessage_roomId_clientMessageId_key" ON "ChatMessage"("roomId", "clientMessageId");
+CREATE UNIQUE INDEX "chat_uploads_storage_key_key" ON "chat_uploads"("storage_key");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "ChatUpload_storageKey_key" ON "ChatUpload"("storageKey");
-
--- CreateIndex
-CREATE INDEX "ChatUpload_cleanupStartedAt_expiresAt_idx" ON "ChatUpload"("cleanupStartedAt", "expiresAt");
+CREATE INDEX "chat_uploads_status_expires_at_idx" ON "chat_uploads"("status", "expires_at");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "Role_name_key" ON "Role"("name");
@@ -264,10 +261,10 @@ ALTER TABLE "Photo" ADD CONSTRAINT "Photo_createdById_fkey" FOREIGN KEY ("create
 ALTER TABLE "PhotoVariant" ADD CONSTRAINT "PhotoVariant_photoId_fkey" FOREIGN KEY ("photoId") REFERENCES "Photo"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "ChatMessage" ADD CONSTRAINT "ChatMessage_roomId_fkey" FOREIGN KEY ("roomId") REFERENCES "ChatRoom"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "chat_messages" ADD CONSTRAINT "chat_messages_room_slug_fkey" FOREIGN KEY ("room_slug") REFERENCES "chat_rooms"("slug") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "ChatMessage" ADD CONSTRAINT "ChatMessage_imageUploadId_fkey" FOREIGN KEY ("imageUploadId") REFERENCES "ChatUpload"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "chat_messages" ADD CONSTRAINT "chat_messages_attachment_id_fkey" FOREIGN KEY ("attachment_id") REFERENCES "chat_uploads"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "UserRole" ADD CONSTRAINT "UserRole_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;

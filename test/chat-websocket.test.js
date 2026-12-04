@@ -7,45 +7,36 @@ const { attachChatWebSocket } = require('../chat/websocket');
 
 function createMemoryPrisma({ failWrites = false } = {}) {
   const rooms = [
-    { id: randomUUID(), slug: 'general', name: 'Phòng chung', lastSequence: 0n },
-    { id: randomUUID(), slug: 'kitchen', name: 'Phòng bếp', lastSequence: 0n }
+    { slug: 'bep-phuc-vu', name: 'Bếp & Phục vụ' },
+    { slug: 'thu-ngan-quan-ly', name: 'Thu ngân & Quản lý' }
   ];
   const rows = [];
+  let nextId = 1;
   let committed = false;
+
   const prisma = {
     chatRoom: {
       async findUnique({ where }) {
-        return rooms.find((room) => room.id === where.id) || null;
+        return rooms.find((room) => room.slug === where.slug) || null;
       }
     },
     chatMessage: {
       async findUnique({ where }) {
-        return rows.find((row) =>
-          row.roomId === where.roomId_clientMessageId.roomId &&
-          row.clientMessageId === where.roomId_clientMessageId.clientMessageId
-        ) || null;
+        return rows.find((row) => row.clientMsgId === where.clientMsgId) || null;
       }
     },
     async $transaction(callback) {
       if (failWrites) throw new Error('Injected database write failure.');
       const result = await callback({
-        chatRoom: {
-          async update({ where }) {
-            const room = rooms.find((item) => item.id === where.id);
-            room.lastSequence += 1n;
-            return { lastSequence: room.lastSequence };
-          }
+        chatUpload: {
+          async updateMany() { return { count: 0 }; }
         },
         chatMessage: {
           async create({ data }) {
-            const row = { ...data, id: randomUUID(), createdAt: new Date() };
+            const row = { ...data, id: nextId, createdAt: new Date() };
+            nextId += 1;
             rows.push(row);
             return row;
-          }
-        },
-        chatUpload: {
-          async updateMany() {
-            return { count: 0 };
           }
         }
       });
@@ -97,99 +88,129 @@ function connect(url) {
   });
 }
 
-test('WebSocket requires room membership, isolates rooms, and persists before broadcast', async (t) => {
-  const { prisma, rooms, rows, wasCommitted } = createMemoryPrisma();
+async function start(t, options) {
+  const memory = createMemoryPrisma(options);
   const server = http.createServer();
   const transport = attachChatWebSocket(server, {
-    prisma,
+    prisma: memory.prisma,
     cleanupUploads: false,
     logger: { error() {} }
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const url = `ws://127.0.0.1:${server.address().port}/ws/chat`;
+  t.after(async () => {
+    for (const client of transport.webSocketServer.clients) client.terminate();
+    transport.close();
+    await new Promise((resolve) => server.close(resolve));
+  });
+  return { ...memory, url };
+}
+
+test('rooms are joined by slug, isolated and persisted before broadcast', async (t) => {
+  const { rooms, rows, wasCommitted, url } = await start(t);
   const first = await connect(url);
   const second = await connect(url);
   const sameRoom = await connect(url);
+  t.after(() => {
+    first.terminate();
+    second.terminate();
+    sameRoom.terminate();
+  });
   const firstEvents = observe(first);
   const secondEvents = observe(second);
   const sameRoomEvents = observe(sameRoom);
 
-  t.after(async () => {
-    first.terminate();
-    second.terminate();
-    sameRoom.terminate();
-    transport.close();
-    await new Promise((resolve) => server.close(resolve));
-  });
-
   first.send(JSON.stringify({
     type: 'message:send',
-    roomId: rooms[0].id,
-    clientMessageId: randomUUID(),
-    senderName: 'A',
-    content: { ops: [{ insert: 'Chưa tham gia\n' }] }
+    room_slug: rooms[0].slug,
+    client_msg_id: randomUUID(),
+    sender_name: 'A',
+    body: '<p>Chưa tham gia</p>'
   }));
-  assert.equal((await firstEvents.waitFor((event) => event.type === 'error')).code, 'ROOM_NOT_JOINED');
+  assert.equal((await firstEvents.waitFor((event) =>
+    event.type === 'error' && event.code === 'ROOM_NOT_JOINED'
+  )).code, 'ROOM_NOT_JOINED');
 
-  first.send(JSON.stringify({ type: 'room:join', roomId: rooms[0].id }));
-  second.send(JSON.stringify({ type: 'room:join', roomId: rooms[1].id }));
-  sameRoom.send(JSON.stringify({ type: 'room:join', roomId: rooms[0].id }));
-  await Promise.all([
+  first.send(JSON.stringify({ type: 'room:join', room_slug: 'Bad Slug' }));
+  assert.equal((await firstEvents.waitFor((event) =>
+    event.type === 'error' && event.code === 'INVALID_ROOM'
+  )).code, 'INVALID_ROOM');
+
+  first.send(JSON.stringify({ type: 'room:join', room_slug: 'khong-ton-tai' }));
+  assert.equal((await firstEvents.waitFor((event) =>
+    event.type === 'error' && event.code === 'ROOM_NOT_FOUND'
+  )).code, 'ROOM_NOT_FOUND');
+
+  first.send(JSON.stringify({ type: 'room:join', room_slug: rooms[0].slug }));
+  second.send(JSON.stringify({ type: 'room:join', room_slug: rooms[1].slug }));
+  sameRoom.send(JSON.stringify({ type: 'room:join', room_slug: rooms[0].slug }));
+  const joined = await Promise.all([
     firstEvents.waitFor((event) => event.type === 'room:joined'),
     secondEvents.waitFor((event) => event.type === 'room:joined'),
     sameRoomEvents.waitFor((event) => event.type === 'room:joined')
   ]);
+  assert.deepEqual(joined.map((event) => event.room.slug), [
+    'bep-phuc-vu', 'thu-ngan-quan-ly', 'bep-phuc-vu'
+  ]);
 
-  const clientMessageId = randomUUID();
+  const client_msg_id = randomUUID();
   first.send(JSON.stringify({
     type: 'message:send',
-    roomId: rooms[0].id,
-    clientMessageId,
-    senderName: 'A',
-    content: { ops: [{ insert: 'Chỉ phòng chung\n' }] }
+    room_slug: rooms[0].slug,
+    client_msg_id,
+    sender_name: 'A',
+    body: '<p>Chỉ phòng bếp</p>'
   }));
-  await Promise.all([
-    firstEvents.waitFor((event) => {
-      if (event.type !== 'message:ack' || event.clientMessageId !== clientMessageId) return false;
-      assert.equal(wasCommitted(), true);
-      return true;
-    }),
-    firstEvents.waitFor((event) => {
-      if (event.type !== 'message:new' || event.message.clientMessageId !== clientMessageId) return false;
-      assert.equal(wasCommitted(), true);
-      return true;
-    })
-  ]);
+  const ack = await firstEvents.waitFor((event) =>
+    event.type === 'message:ack' && event.client_msg_id === client_msg_id
+  );
+  assert.equal(wasCommitted(), true);
+  assert.equal(ack.message.client_msg_id, client_msg_id);
+  assert.equal(ack.message.room_slug, 'bep-phuc-vu');
+  assert.equal(ack.message.body_sanitized, '<p>Chỉ phòng bếp</p>');
   await sameRoomEvents.waitFor((event) =>
-    event.type === 'message:new' && event.message.clientMessageId === clientMessageId
+    event.type === 'message:new' && event.message.client_msg_id === client_msg_id
   );
   await new Promise((resolve) => setTimeout(resolve, 50));
 
   assert.equal(rows.length, 1);
-  assert.equal(rows[0].roomId, rooms[0].id);
+  assert.equal(rows[0].roomSlug, 'bep-phuc-vu');
   assert.equal(secondEvents.events.some((event) =>
-    event.type === 'message:new' && event.message.clientMessageId === clientMessageId
+    event.type === 'message:new' && event.message.client_msg_id === client_msg_id
   ), false);
 
   sameRoom.send(JSON.stringify({
     type: 'message:send',
-    roomId: rooms[0].id,
-    clientMessageId,
-    senderName: 'A',
-    content: { ops: [{ insert: 'Chỉ phòng chung\n' }] }
+    room_slug: 'bep-phuc-vu',
+    client_msg_id,
+    sender_name: 'A',
+    body: '<p>Chỉ phòng bếp</p>'
   }));
   const retryAck = await sameRoomEvents.waitFor((event) =>
-    event.type === 'message:ack' && event.clientMessageId === clientMessageId
+    event.type === 'message:ack' && event.client_msg_id === client_msg_id
   );
-  assert.equal(retryAck.message.id, rows[0].id);
+  assert.equal(retryAck.message.id, ack.message.id);
   assert.equal(rows.length, 1);
 
   first.send(JSON.stringify({
     type: 'message:send',
-    roomId: rooms[1].id,
-    clientMessageId: randomUUID(),
-    senderName: 'A',
-    content: { ops: [{ insert: 'Không được phép\n' }] }
+    room_slug: 'thu-ngan-quan-ly',
+    client_msg_id: randomUUID(),
+    sender_name: 'A',
+    body: '<p>Không được phép</p>'
+  }));
+  assert.equal((await firstEvents.waitFor((event) =>
+    event.type === 'error' && event.code === 'ROOM_NOT_JOINED'
+  )).code, 'ROOM_NOT_JOINED');
+
+  first.send(JSON.stringify({ type: 'room:leave' }));
+  await firstEvents.waitFor((event) => event.type === 'room:left');
+  first.send(JSON.stringify({
+    type: 'message:send',
+    room_slug: rooms[0].slug,
+    client_msg_id: randomUUID(),
+    sender_name: 'A',
+    body: '<p>Sau khi rời phòng</p>'
   }));
   assert.equal((await firstEvents.waitFor((event) =>
     event.type === 'error' && event.code === 'ROOM_NOT_JOINED'
@@ -197,41 +218,30 @@ test('WebSocket requires room membership, isolates rooms, and persists before br
 });
 
 test('a failed database write is reported and never broadcast to the room', async (t) => {
-  const { prisma, rooms, rows } = createMemoryPrisma({ failWrites: true });
-  const server = http.createServer();
-  const transport = attachChatWebSocket(server, {
-    prisma,
-    cleanupUploads: false,
-    logger: { error() {} }
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const url = `ws://127.0.0.1:${server.address().port}/ws/chat`;
+  const { rooms, rows, url } = await start(t, { failWrites: true });
   const sender = await connect(url);
   const peer = await connect(url);
+  t.after(() => {
+    sender.terminate();
+    peer.terminate();
+  });
   const senderEvents = observe(sender);
   const peerEvents = observe(peer);
 
-  t.after(async () => {
-    sender.terminate();
-    peer.terminate();
-    transport.close();
-    await new Promise((resolve) => server.close(resolve));
-  });
-
-  sender.send(JSON.stringify({ type: 'room:join', roomId: rooms[0].id }));
-  peer.send(JSON.stringify({ type: 'room:join', roomId: rooms[0].id }));
+  sender.send(JSON.stringify({ type: 'room:join', room_slug: rooms[0].slug }));
+  peer.send(JSON.stringify({ type: 'room:join', room_slug: rooms[0].slug }));
   await Promise.all([
     senderEvents.waitFor((event) => event.type === 'room:joined'),
     peerEvents.waitFor((event) => event.type === 'room:joined')
   ]);
 
-  const clientMessageId = randomUUID();
+  const client_msg_id = randomUUID();
   sender.send(JSON.stringify({
     type: 'message:send',
-    roomId: rooms[0].id,
-    clientMessageId,
-    senderName: 'A',
-    content: { ops: [{ insert: 'Không được phát khi DB lỗi\n' }] }
+    room_slug: rooms[0].slug,
+    client_msg_id,
+    sender_name: 'A',
+    body: '<p>Không được phát khi DB lỗi</p>'
   }));
 
   assert.equal((await senderEvents.waitFor((event) =>
@@ -240,6 +250,6 @@ test('a failed database write is reported and never broadcast to the room', asyn
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(rows.length, 0);
   assert.equal(peerEvents.events.some((event) =>
-    event.type === 'message:new' && event.message.clientMessageId === clientMessageId
+    event.type === 'message:new' && event.message.client_msg_id === client_msg_id
   ), false);
 });

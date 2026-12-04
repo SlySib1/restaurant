@@ -1,11 +1,10 @@
 const { WebSocket, WebSocketServer } = require('ws');
-const { ChatInputError } = require('./content');
+const { ChatInputError, isRoomSlug } = require('./content');
 const { createChatMessage } = require('./messages');
 const { startChatUploadCleanup } = require('./storage');
 
 const HEARTBEAT_INTERVAL = 30000;
 const MAX_PAYLOAD_BYTES = 64 * 1024;
-const ROOM_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function send(socket, payload) {
   if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(payload));
@@ -25,17 +24,17 @@ function isAllowedOrigin(request, allowedOrigins) {
 }
 
 function removeFromRoom(socket, roomMembers) {
-  if (!socket.roomId) return;
-  const members = roomMembers.get(socket.roomId);
+  if (!socket.roomSlug) return;
+  const members = roomMembers.get(socket.roomSlug);
   if (members) {
     members.delete(socket);
-    if (!members.size) roomMembers.delete(socket.roomId);
+    if (!members.size) roomMembers.delete(socket.roomSlug);
   }
-  socket.roomId = null;
+  socket.roomSlug = null;
 }
 
-function broadcast(roomMembers, roomId, payload) {
-  const members = roomMembers.get(roomId);
+function broadcast(roomMembers, roomSlug, payload) {
+  const members = roomMembers.get(roomSlug);
   if (!members) return;
   const encoded = JSON.stringify(payload);
   for (const socket of members) {
@@ -55,6 +54,7 @@ function attachChatWebSocket(server, {
     noServer: true,
     maxPayload: MAX_PAYLOAD_BYTES
   });
+  // Mỗi room_slug là một room riêng; mỗi kết nối chỉ ở trong một room tại một thời điểm.
   const roomMembers = new Map();
   const stopCleanup = cleanupUploads ? startChatUploadCleanup(prisma, logger) : () => {};
 
@@ -83,7 +83,7 @@ function attachChatWebSocket(server, {
   server.on('upgrade', handleUpgrade);
   webSocketServer.on('connection', (socket) => {
     socket.isAlive = true;
-    socket.roomId = null;
+    socket.roomSlug = null;
     let eventQueue = Promise.resolve();
     socket.on('pong', () => { socket.isAlive = true; });
 
@@ -124,31 +124,23 @@ function attachChatWebSocket(server, {
     }
 
     if (event.type === 'room:join') {
-      if (typeof event.roomId !== 'string' || !ROOM_ID_PATTERN.test(event.roomId)) {
+      if (!isRoomSlug(event.room_slug)) {
         throw new ChatInputError(400, 'INVALID_ROOM', 'Phòng chat không hợp lệ.');
       }
       removeFromRoom(socket, roomMembers);
       const room = await prisma.chatRoom.findUnique({
-        where: { id: event.roomId },
-        select: { id: true, slug: true, name: true }
+        where: { slug: event.room_slug },
+        select: { slug: true, name: true }
       });
       if (!room) throw new ChatInputError(404, 'ROOM_NOT_FOUND', 'Không tìm thấy phòng chat.');
 
-      socket.roomId = room.id;
-      if (!roomMembers.has(room.id)) roomMembers.set(room.id, new Set());
-      roomMembers.get(room.id).add(socket);
-      const currentRoom = await prisma.chatRoom.findUnique({
-        where: { id: room.id },
-        select: { lastSequence: true }
-      });
-      if (!currentRoom) {
-        removeFromRoom(socket, roomMembers);
-        throw new ChatInputError(404, 'ROOM_NOT_FOUND', 'Không tìm thấy phòng chat.');
-      }
+      socket.roomSlug = room.slug;
+      if (!roomMembers.has(room.slug)) roomMembers.set(room.slug, new Set());
+      roomMembers.get(room.slug).add(socket);
+      // Client tự gọi REST after_id=lastSeenId để bù các tin bị bỏ lỡ trong lúc mất kết nối.
       send(socket, {
         type: 'room:joined',
-        room: { id: room.id, slug: room.slug, name: room.name },
-        lastSequence: currentRoom.lastSequence.toString()
+        room: { slug: room.slug, name: room.name }
       });
       return;
     }
@@ -160,18 +152,15 @@ function attachChatWebSocket(server, {
     }
 
     if (event.type === 'message:send') {
-      if (!socket.roomId || event.roomId !== socket.roomId) {
+      if (!socket.roomSlug || event.room_slug !== socket.roomSlug) {
         throw new ChatInputError(403, 'ROOM_NOT_JOINED', 'Hãy tham gia phòng trước khi gửi tin nhắn.');
       }
-      const result = await createChatMessage(prisma, {
-        ...event,
-        roomId: socket.roomId
-      });
-      const payload = { type: 'message:new', message: result.message };
-      broadcast(roomMembers, socket.roomId, payload);
+      // Tin chỉ được phát sau khi server đã lưu thành công vào CSDL.
+      const result = await createChatMessage(prisma, { ...event, room_slug: socket.roomSlug, body: event.body });
+      broadcast(roomMembers, socket.roomSlug, { type: 'message:new', message: result.message });
       send(socket, {
         type: 'message:ack',
-        clientMessageId: result.message.clientMessageId,
+        client_msg_id: result.message.client_msg_id,
         message: result.message
       });
       return;

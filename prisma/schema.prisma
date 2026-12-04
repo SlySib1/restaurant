@@ -99,45 +99,48 @@ model PhotoCleanup {
   createdAt  DateTime @default(now())
 }
 
+enum ChatUploadStatus {
+  PENDING
+  ATTACHED
+}
+
 model ChatRoom {
-  id           String        @id @default(uuid())
-  slug         String        @unique
-  name         String
-  lastSequence BigInt        @default(0)
-  createdAt    DateTime      @default(now())
-  messages     ChatMessage[]
+  slug      String        @id
+  name      String
+  createdAt DateTime      @default(now())
+  messages  ChatMessage[]
 }
 
 model ChatMessage {
-  id              String      @id @default(uuid())
-  roomId          String
-  sequence        BigInt
-  clientMessageId String
-  senderName      String
-  content         Json
-  imageUploadId   String?     @unique
-  createdAt       DateTime    @default(now())
-  room            ChatRoom    @relation(fields: [roomId], references: [id], onDelete: Cascade)
-  imageUpload     ChatUpload? @relation(fields: [imageUploadId], references: [id], onDelete: Restrict)
+  id            Int        @id @default(autoincrement())
+  roomSlug      String     @map("room_slug")
+  clientMsgId   String     @unique @map("client_msg_id")
+  senderName    String     @map("sender_name")
+  bodySanitized String     @map("body_sanitized")
+  attachmentId  String?    @unique @map("attachment_id")
+  createdAt     DateTime   @default(now()) @map("created_at")
+  room          ChatRoom   @relation(fields: [roomSlug], references: [slug], onDelete: Cascade)
+  attachment    ChatUpload? @relation(fields: [attachmentId], references: [id], onDelete: Restrict)
 
-  @@unique([roomId, sequence])
-  @@unique([roomId, clientMessageId])
+  @@index([roomSlug, id])
+  @@map("chat_messages")
 }
 
 model ChatUpload {
-  id         String       @id @default(uuid())
-  storageKey String       @unique
-  mimeType   String
-  byteSize   Int
+  id         String           @id @default(uuid())
+  storageKey String           @unique @map("storage_key")
+  mimeType   String           @map("mime_type")
+  byteSize   Int              @map("byte_size")
   width      Int
   height     Int
-  createdAt  DateTime     @default(now())
-  expiresAt  DateTime
-  attachedAt DateTime?
-  cleanupStartedAt DateTime?
+  status     ChatUploadStatus @default(PENDING)
+  createdAt  DateTime         @default(now()) @map("created_at")
+  expiresAt  DateTime         @map("expires_at")
+  attachedAt DateTime?        @map("attached_at")
   message    ChatMessage?
 
-  @@index([cleanupStartedAt, expiresAt])
+  @@index([status, expiresAt])
+  @@map("chat_uploads")
 }
 
 model User {

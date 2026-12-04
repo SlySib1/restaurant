@@ -1,5 +1,40 @@
+const sanitizeHtml = require('sanitize-html');
+
 const MAX_MESSAGE_CHARACTERS = 10000;
-const MAX_DELTA_OPERATIONS = 1000;
+const MAX_MESSAGE_HTML = 60000;
+const ROOM_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+// Chỉ cho phép các thẻ mà trình soạn thảo hỗ trợ: đoạn văn, in đậm, in nghiêng,
+// danh sách và liên kết. Mọi thẻ khác bị loại bỏ (nội dung văn bản vẫn được giữ).
+const SANITIZE_OPTIONS = {
+  allowedTags: ['p', 'br', 'strong', 'b', 'em', 'i', 'ul', 'ol', 'li', 'a'],
+  allowedAttributes: { a: ['href', 'rel', 'target'] },
+  allowedSchemes: ['http', 'https'],
+  allowProtocolRelative: false,
+  disallowedTagsMode: 'discard',
+  transformTags: {
+    b: 'strong',
+    i: 'em',
+    a: (tagName, attributes) => {
+      const href = typeof attributes.href === 'string' ? attributes.href.trim() : '';
+      // Liên kết chỉ an toàn khi là http(s) tuyệt đối; còn lại giữ văn bản, bỏ thẻ.
+      if (!/^https?:\/\/[^\s]+$/i.test(href)) return { tagName: 'a', attribs: {} };
+      return {
+        tagName: 'a',
+        attribs: { href, rel: 'noopener noreferrer', target: '_blank' }
+      };
+    }
+  }
+};
+
+const ENTITIES = {
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&#39;': "'",
+  '&nbsp;': ' '
+};
 
 class ChatInputError extends Error {
   constructor(status, code, message) {
@@ -9,71 +44,33 @@ class ChatInputError extends Error {
   }
 }
 
-function safeLink(value) {
-  if (typeof value !== 'string' || value.length > 2048) return null;
-  try {
-    const url = new URL(value);
-    return ['http:', 'https:'].includes(url.protocol) ? url.href : null;
-  } catch {
-    return null;
-  }
+function decodeEntities(value) {
+  return value.replace(/&(amp|lt|gt|quot|#39|nbsp);/g, (entity) => ENTITIES[entity]);
 }
 
-function appendOperation(ops, insert, attributes) {
-  const previous = ops[ops.length - 1];
-  if (previous && JSON.stringify(previous.attributes || {}) === JSON.stringify(attributes || {})) {
-    previous.insert += insert;
-    return;
-  }
-  const operation = { insert };
-  if (attributes && Object.keys(attributes).length) operation.attributes = attributes;
-  ops.push(operation);
+function isRoomSlug(value) {
+  return typeof value === 'string' && value.length <= 64 && ROOM_SLUG_PATTERN.test(value);
 }
 
-function sanitizeDelta(value) {
-  if (!value || typeof value !== 'object' || !Array.isArray(value.ops) ||
-      value.ops.length > MAX_DELTA_OPERATIONS) {
-    throw new ChatInputError(400, 'INVALID_MESSAGE', 'Định dạng nội dung tin nhắn không hợp lệ.');
+function sanitizeBody(value) {
+  if (value === undefined || value === null) return { html: '', textLength: 0 };
+  if (typeof value !== 'string') {
+    throw new ChatInputError(400, 'INVALID_MESSAGE', 'Chỉ chấp nhận nội dung văn bản.');
+  }
+  if (value.length > MAX_MESSAGE_HTML) {
+    throw new ChatInputError(400, 'MESSAGE_TOO_LONG', 'Nội dung tin nhắn quá dài.');
   }
 
-  const ops = [];
-  let characterCount = 0;
-  for (const operation of value.ops) {
-    if (!operation || typeof operation !== 'object' || typeof operation.insert !== 'string') {
-      throw new ChatInputError(400, 'INVALID_MESSAGE', 'Chỉ chấp nhận nội dung văn bản.');
-    }
-
-    const attributes = operation.attributes && typeof operation.attributes === 'object'
-      ? operation.attributes
-      : {};
-    for (const character of Array.from(operation.insert)) {
-      characterCount += 1;
-      if (characterCount > MAX_MESSAGE_CHARACTERS) {
-        throw new ChatInputError(400, 'MESSAGE_TOO_LONG', 'Tin nhắn không được vượt quá 10.000 ký tự.');
-      }
-
-      const safeAttributes = {};
-      if (character !== '\n') {
-        if (attributes.bold === true) safeAttributes.bold = true;
-        if (attributes.italic === true) safeAttributes.italic = true;
-        const link = safeLink(attributes.link);
-        if (link) safeAttributes.link = link;
-      } else if (attributes.list === 'bullet' || attributes.list === 'ordered') {
-        safeAttributes.list = attributes.list;
-      }
-      appendOperation(ops, character, safeAttributes);
-    }
+  // Luôn làm sạch lại ở server: không tin HTML do trình duyệt gửi lên.
+  const html = sanitizeHtml(value, SANITIZE_OPTIONS).trim();
+  const text = decodeEntities(html.replace(/<[^>]*>/g, ' '))
+    .replace(/[\s\u00a0]+/g, ' ')
+    .trim();
+  const textLength = Array.from(text).length;
+  if (textLength > MAX_MESSAGE_CHARACTERS) {
+    throw new ChatInputError(400, 'MESSAGE_TOO_LONG', 'Tin nhắn không được vượt quá 10.000 ký tự.');
   }
-
-  if (!characterCount || !ops[ops.length - 1].insert.endsWith('\n')) {
-    characterCount += 1;
-    if (characterCount > MAX_MESSAGE_CHARACTERS) {
-      throw new ChatInputError(400, 'MESSAGE_TOO_LONG', 'Tin nhắn không được vượt quá 10.000 ký tự.');
-    }
-    appendOperation(ops, '\n', {});
-  }
-
-  return { ops };
+  return { html, textLength };
 }
 
 function normalizeDisplayName(value) {
@@ -87,14 +84,10 @@ function normalizeDisplayName(value) {
   return name;
 }
 
-function hasVisibleText(delta) {
-  return delta.ops.some((operation) => operation.insert.replace(/\s/g, '').length > 0);
-}
-
 module.exports = {
   ChatInputError,
-  hasVisibleText,
+  MAX_MESSAGE_CHARACTERS,
+  isRoomSlug,
   normalizeDisplayName,
-  safeLink,
-  sanitizeDelta
+  sanitizeBody
 };

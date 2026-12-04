@@ -5,7 +5,10 @@ const sharp = require('sharp');
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGE_PIXELS = 20_000_000;
+const PENDING_UPLOAD_TTL_MS = 20 * 60 * 1000;
+const CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
 const SUPPORTED_FORMATS = new Set(['jpeg', 'png', 'webp']);
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 class ChatImageError extends Error {
   constructor(code, message) {
@@ -29,12 +32,33 @@ function imagePath(id) {
   return path.join(storageRoot(), `${id}.webp`);
 }
 
+// Xác thực bằng magic bytes thực tế của tệp, không tin MIME type hay đuôi file.
+function detectImageSignature(buffer) {
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'jpeg';
+  }
+  if (buffer.length >= 8 && buffer.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    return 'png';
+  }
+  if (buffer.length >= 12 &&
+      buffer.toString('ascii', 0, 4) === 'RIFF' &&
+      buffer.toString('ascii', 8, 12) === 'WEBP') {
+    return 'webp';
+  }
+  return null;
+}
+
 async function storeChatImage(buffer) {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
     throw new ChatImageError('INVALID_IMAGE', 'Tệp ảnh không hợp lệ.');
   }
   if (buffer.length > MAX_IMAGE_BYTES) {
     throw new ChatImageError('FILE_TOO_LARGE', 'Ảnh vượt quá dung lượng tối đa 5 MB.');
+  }
+
+  const signature = detectImageSignature(buffer);
+  if (!signature) {
+    throw new ChatImageError('INVALID_IMAGE', 'Chỉ chấp nhận ảnh JPEG, PNG hoặc WebP hợp lệ.');
   }
 
   const options = { failOn: 'warning', limitInputPixels: MAX_IMAGE_PIXELS, sequentialRead: true };
@@ -45,8 +69,8 @@ async function storeChatImage(buffer) {
     throw new ChatImageError('INVALID_IMAGE', 'Tệp không phải ảnh hoàn chỉnh hoặc bị hỏng.');
   }
 
-  if (!SUPPORTED_FORMATS.has(metadata.format)) {
-    throw new ChatImageError('UNSUPPORTED_IMAGE', 'Chỉ chấp nhận ảnh JPEG, PNG hoặc WebP.');
+  if (!SUPPORTED_FORMATS.has(metadata.format) || metadata.format !== signature) {
+    throw new ChatImageError('INVALID_IMAGE', 'Chỉ chấp nhận ảnh JPEG, PNG hoặc WebP hợp lệ.');
   }
   if (!metadata.width || !metadata.height ||
       metadata.width * metadata.height > MAX_IMAGE_PIXELS) {
@@ -86,30 +110,39 @@ async function deleteChatImage(id) {
   }
 }
 
+// Dọn ảnh pending chưa gắn tin nhắn quá hạn, cả trong CSDL lẫn kho lưu trữ.
 async function cleanupExpiredChatUploads(prisma) {
-  const now = new Date();
-  await prisma.chatUpload.updateMany({
-    where: { attachedAt: null, cleanupStartedAt: null, expiresAt: { lt: now } },
-    data: { cleanupStartedAt: now }
-  });
-  const pending = await prisma.chatUpload.findMany({
-    where: { cleanupStartedAt: { not: null } },
+  const expired = await prisma.chatUpload.findMany({
+    where: { status: 'PENDING', expiresAt: { lt: new Date() } },
     select: { id: true }
   });
 
-  for (const upload of pending) {
-    await deleteChatImage(upload.id);
-    await prisma.chatUpload.deleteMany({
-      where: { id: upload.id, attachedAt: null, cleanupStartedAt: { not: null } }
-    });
+  let deleted = 0;
+  const failures = [];
+  for (const upload of expired) {
+    try {
+      await deleteChatImage(upload.id);
+      const result = await prisma.chatUpload.deleteMany({
+        where: { id: upload.id, status: 'PENDING' }
+      });
+      deleted += result.count;
+    } catch (error) {
+      failures.push({ id: upload.id, error });
+    }
   }
+  return { deleted, failures };
 }
 
 function startChatUploadCleanup(prisma, logger = console) {
   const run = () => cleanupExpiredChatUploads(prisma)
+    .then(({ failures }) => {
+      for (const failure of failures) {
+        logger.error('Không dọn được ảnh chat pending:', failure.id, failure.error);
+      }
+    })
     .catch((error) => logger.error('Chat upload cleanup failed:', error));
   run();
-  const timer = setInterval(run, 60 * 60 * 1000);
+  const timer = setInterval(run, CLEANUP_INTERVAL_MS);
   timer.unref();
   return () => clearInterval(timer);
 }
@@ -118,8 +151,10 @@ module.exports = {
   ChatImageError,
   MAX_IMAGE_BYTES,
   MAX_IMAGE_PIXELS,
+  PENDING_UPLOAD_TTL_MS,
   cleanupExpiredChatUploads,
   deleteChatImage,
+  detectImageSignature,
   imagePath,
   startChatUploadCleanup,
   storeChatImage

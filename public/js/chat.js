@@ -1,7 +1,8 @@
 const CHAT_PAGE_SIZE = 50;
 const CATCH_UP_PAGE_SIZE = 100;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-const ROOM_SEQUENCE_KEY = 'restaurant-chat:last-sequence:';
+const SEEN_ID_KEY = 'restaurant-chat:last-seen-id:';
+const ALLOWED_TAGS = new Set(['P', 'BR', 'STRONG', 'EM', 'UL', 'OL', 'LI', 'A']);
 
 class ChatApiError extends Error {
   constructor(message) {
@@ -90,97 +91,67 @@ function safeLink(value) {
   }
 }
 
-function appendFormattedText(parent, text, attributes) {
-  let node = document.createTextNode(text);
-  const link = safeLink(attributes?.link);
-  if (link) {
-    const anchor = document.createElement('a');
-    anchor.href = link;
-    anchor.target = '_blank';
-    anchor.rel = 'noopener noreferrer';
-    anchor.append(node);
-    node = anchor;
-  }
-  if (attributes?.italic === true) {
-    const emphasis = document.createElement('em');
-    emphasis.append(node);
-    node = emphasis;
-  }
-  if (attributes?.bold === true) {
-    const strong = document.createElement('strong');
-    strong.append(node);
-    node = strong;
-  }
-  parent.append(node);
-}
+// Dù server đã lọc HTML, trình duyệt vẫn dựng lại nội dung theo whitelist:
+// chỉ tạo thẻ đoạn văn, đậm, nghiêng, danh sách và liên kết an toàn.
+function appendSanitizedChildren(target, source) {
+  for (const child of source.childNodes) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      target.append(document.createTextNode(child.nodeValue));
+      continue;
+    }
+    if (child.nodeType !== Node.ELEMENT_NODE) continue;
 
-function createRichText(content) {
-  const fragment = document.createDocumentFragment();
-  const lines = [];
-  let runs = [];
-  for (const operation of Array.isArray(content?.ops) ? content.ops : []) {
-    if (typeof operation?.insert !== 'string') continue;
-    for (const character of Array.from(operation.insert)) {
-      const attributes = operation.attributes || {};
-      if (character === '\n') {
-        lines.push({ runs, list: attributes.list === 'ordered' || attributes.list === 'bullet'
-          ? attributes.list
-          : null });
-        runs = [];
+    const tag = child.tagName;
+    if (!ALLOWED_TAGS.has(tag)) {
+      appendSanitizedChildren(target, child);
+      continue;
+    }
+    if (tag === 'BR') {
+      target.append(document.createElement('br'));
+      continue;
+    }
+    if (tag === 'A') {
+      const href = safeLink(child.getAttribute('href'));
+      if (!href) {
+        appendSanitizedChildren(target, child);
         continue;
       }
-      const inlineAttributes = {
-        bold: attributes.bold === true,
-        italic: attributes.italic === true,
-        link: safeLink(attributes.link)
-      };
-      const previous = runs[runs.length - 1];
-      if (previous && JSON.stringify(previous.attributes) === JSON.stringify(inlineAttributes)) {
-        previous.text += character;
-      } else {
-        runs.push({ text: character, attributes: inlineAttributes });
-      }
-    }
-  }
-  if (runs.length) lines.push({ runs, list: null });
-  if (!lines.length) lines.push({ runs: [], list: null });
-
-  let activeList = null;
-  let activeListType = null;
-  for (const line of lines) {
-    if (line.list) {
-      if (activeListType !== line.list) {
-        activeList = document.createElement(line.list === 'ordered' ? 'ol' : 'ul');
-        fragment.append(activeList);
-        activeListType = line.list;
-      }
-      const item = document.createElement('li');
-      for (const run of line.runs) appendFormattedText(item, run.text, run.attributes);
-      activeList.append(item);
+      const anchor = document.createElement('a');
+      anchor.href = href;
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+      appendSanitizedChildren(anchor, child);
+      target.append(anchor);
       continue;
     }
 
-    activeList = null;
-    activeListType = null;
-    const paragraph = document.createElement('p');
-    for (const run of line.runs) appendFormattedText(paragraph, run.text, run.attributes);
-    fragment.append(paragraph);
+    const element = document.createElement(tag === 'STRONG' ? 'strong'
+      : tag === 'EM' ? 'em'
+        : tag.toLowerCase());
+    appendSanitizedChildren(element, child);
+    target.append(element);
   }
+}
+
+function createMessageBody(html) {
+  const fragment = document.createDocumentFragment();
+  const parsed = new DOMParser().parseFromString(typeof html === 'string' ? html : '', 'text/html');
+  appendSanitizedChildren(fragment, parsed.body);
   return fragment;
 }
 
-function cursorFromStorage(roomId) {
+function readSeenId(roomSlug) {
   try {
-    const value = localStorage.getItem(`${ROOM_SEQUENCE_KEY}${roomId}`);
-    return value !== null && /^(0|[1-9]\d{0,18})$/.test(value) ? BigInt(value) : null;
+    const value = localStorage.getItem(`${SEEN_ID_KEY}${roomSlug}`);
+    return value !== null && /^(0|[1-9]\d{0,9})$/.test(value) ? Number(value) : null;
   } catch {
     return null;
   }
 }
 
-function saveCursor(roomId, sequence) {
+function saveSeenId(roomSlug, id) {
   try {
-    localStorage.setItem(`${ROOM_SEQUENCE_KEY}${roomId}`, sequence.toString());
+    localStorage.setItem(`${SEEN_ID_KEY}${roomSlug}`, String(id));
   } catch {
     return;
   }
@@ -189,14 +160,14 @@ function saveCursor(roomId, sequence) {
 function messageNode(message) {
   const article = document.createElement('article');
   article.className = 'chat-message';
-  article.dataset.sequence = message.sequence;
+  article.dataset.messageId = String(message.id);
 
   const header = document.createElement('header');
   header.className = 'chat-message-header';
   const sender = document.createElement('strong');
-  sender.textContent = message.senderName;
+  sender.textContent = message.sender_name;
   const time = document.createElement('time');
-  const date = new Date(message.createdAt);
+  const date = new Date(message.created_at);
   time.dateTime = Number.isNaN(date.getTime()) ? '' : date.toISOString();
   time.textContent = Number.isNaN(date.getTime())
     ? ''
@@ -206,13 +177,13 @@ function messageNode(message) {
 
   const content = document.createElement('div');
   content.className = 'chat-message-content';
-  content.append(createRichText(message.content));
+  content.append(createMessageBody(message.body_sanitized));
   article.append(content);
 
-  if (typeof message.imageUrl === 'string' &&
-      /^\/media\/chat\/[0-9a-f-]+\.webp$/i.test(message.imageUrl)) {
+  if (typeof message.attachment_url === 'string' &&
+      /^\/media\/chat\/[0-9a-f-]+\.webp$/i.test(message.attachment_url)) {
     const image = document.createElement('img');
-    image.src = new URL(message.imageUrl, apiBase()).href;
+    image.src = new URL(message.attachment_url, apiBase()).href;
     image.alt = 'Ảnh đính kèm trong tin nhắn';
     image.loading = 'lazy';
     image.className = 'chat-message-image';
@@ -246,8 +217,8 @@ export async function renderChatPage(main, isCurrent = () => true) {
           <div class="field"><label for="chat-display-name">Tên hiển thị</label>
             <input id="chat-display-name" name="displayName" maxlength="40" autocomplete="nickname" required></div>
           <div class="field"><label for="chat-room">Phòng</label>
-            <select id="chat-room" name="roomId" required>${rooms.map((room) =>
-    `<option value="${escapeHtml(room.id)}">${escapeHtml(room.name)}</option>`
+            <select id="chat-room" name="roomSlug" required>${rooms.map((room) =>
+    `<option value="${escapeHtml(room.slug)}">${escapeHtml(room.name)}</option>`
   ).join('')}</select></div>
           <button type="submit" data-chat-join>Vào phòng</button>
         </form>
@@ -278,8 +249,9 @@ export async function renderChatPage(main, isCurrent = () => true) {
 
   const sessionForm = main.querySelector('[data-chat-session]');
   const composerForm = main.querySelector('[data-chat-composer]');
-  const roomSelect = sessionForm.elements.roomId;
+  const roomSelect = sessionForm.elements.roomSlug;
   const nameInput = sessionForm.elements.displayName;
+  const joinButton = sessionForm.querySelector('[data-chat-join]');
   const connectionStatus = main.querySelector('[data-chat-connection]');
   const feedback = main.querySelector('[data-chat-feedback]');
   const sendStatus = main.querySelector('[data-chat-send-status]');
@@ -293,9 +265,9 @@ export async function renderChatPage(main, isCurrent = () => true) {
 
   let quill;
   let socket;
-  let activeRoomId = null;
-  let joinedRoomId = null;
-  let lastSequence = null;
+  let activeRoomSlug = null;
+  let joinedRoomSlug = null;
+  let lastSeenId = null;
   let syncGeneration = 0;
   let pending = null;
   let reconnectTimer;
@@ -304,11 +276,15 @@ export async function renderChatPage(main, isCurrent = () => true) {
   let historyHasMore = false;
   let disposed = false;
   const messages = new Map();
-  const cursors = new Map();
+  const clientMessageIds = new Set();
 
   const setFeedback = (message, isError = false) => {
     feedback.textContent = message;
     feedback.classList.toggle('is-error', isError);
+  };
+  const setSendStatus = (message, isError = false) => {
+    sendStatus.textContent = message;
+    sendStatus.classList.toggle('is-error', isError);
   };
   const setConnection = (message, disconnected = false) => {
     connectionStatus.textContent = message;
@@ -316,50 +292,34 @@ export async function renderChatPage(main, isCurrent = () => true) {
   };
   const renderMessages = (shouldScroll = false) => {
     const nodes = [...messages.values()]
-      .sort((left, right) => (BigInt(left.sequence) < BigInt(right.sequence) ? -1 : 1))
+      .sort((left, right) => left.id - right.id)
       .map(messageNode);
     messageList.replaceChildren(...nodes);
     if (shouldScroll) messageList.scrollTop = messageList.scrollHeight;
   };
-  const persistCursor = () => {
-    if (!activeRoomId || lastSequence === null) return;
-    cursors.set(activeRoomId, lastSequence);
-    saveCursor(activeRoomId, lastSequence);
-  };
-  const advanceCursor = () => {
-    if (lastSequence === null) return;
-    let next = lastSequence + 1n;
-    while (messages.has(next.toString())) {
-      lastSequence = next;
-      next += 1n;
-    }
-    persistCursor();
-  };
-  const addMessage = (message) => {
-    if (!message || message.roomId !== activeRoomId ||
-        typeof message.sequence !== 'string' || !/^(0|[1-9]\d{0,18})$/.test(message.sequence)) {
-      return;
-    }
-    const stickToBottom = messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight < 100;
-    messages.set(message.sequence, message);
-    renderMessages(stickToBottom);
-    if (pending && message.clientMessageId === pending.clientMessageId) settlePending();
-    if (lastSequence !== null) advanceCursor();
+  const persistSeen = () => {
+    if (!activeRoomSlug || lastSeenId === null) return;
+    saveSeenId(activeRoomSlug, lastSeenId);
   };
   const setHistoryButton = () => { loadOlderButton.hidden = !historyHasMore; };
-  const getCursorFromStorage = (roomId) => {
-    if (cursors.has(roomId)) return cursors.get(roomId);
-    const stored = cursorFromStorage(roomId);
-    if (stored !== null) cursors.set(roomId, stored);
-    return stored;
-  };
 
-  function updatePendingUi(message, failed = false) {
+  function mergeMessage(message) {
+    if (!message || message.room_slug !== activeRoomSlug) return false;
+    if (!Number.isSafeInteger(message.id) || message.id < 1) return false;
+    if (typeof message.client_msg_id !== 'string' || typeof message.sender_name !== 'string') return false;
+    // Khử trùng theo id và client_msg_id để không lặp tin khi vừa WS vừa đồng bộ lịch sử.
+    if (messages.has(message.id) || clientMessageIds.has(message.client_msg_id)) return false;
+    messages.set(message.id, message);
+    clientMessageIds.add(message.client_msg_id);
+    return true;
+  }
+
+  function updateComposerState() {
     if (!pending) {
       quill?.enable(true);
       imageInput.disabled = false;
       removeImageButton.disabled = false;
-      sendButton.disabled = !joinedRoomId;
+      sendButton.disabled = !joinedRoomSlug;
       sendButton.textContent = 'Gửi tin nhắn';
       cancelButton.hidden = true;
       return;
@@ -367,148 +327,20 @@ export async function renderChatPage(main, isCurrent = () => true) {
     quill?.enable(false);
     imageInput.disabled = true;
     removeImageButton.disabled = true;
-    sendStatus.textContent = message;
-    sendStatus.classList.toggle('is-error', failed);
-    sendButton.disabled = !failed;
-    sendButton.textContent = failed ? 'Thử gửi lại' : message;
-    cancelButton.hidden = !failed;
+    sendButton.textContent = pending.failed ? 'Thử lại' : (pending.inFlight ? 'Đang gửi…' : 'Gửi tin nhắn');
+    sendButton.disabled = !pending.failed;
+    cancelButton.hidden = !pending.failed;
   }
 
-  function settlePending() {
+  function settlePending(message) {
     if (!pending) return;
     pending = null;
     quill?.setText('');
     imageInput.value = '';
     clearImagePreview();
     setFeedback('');
-    sendStatus.textContent = 'Tin nhắn đã được lưu.';
-    sendStatus.classList.remove('is-error');
-    updatePendingUi('');
-  }
-
-  function sendJoin() {
-    if (!socket || socket.readyState !== WebSocket.OPEN || !activeRoomId) return;
-    socket.send(JSON.stringify({ type: 'room:join', roomId: activeRoomId }));
-  }
-
-  function ensureConnection() {
-    if (disposed || !activeRoomId ||
-        (socket && [WebSocket.OPEN, WebSocket.CONNECTING].includes(socket.readyState))) {
-      return;
-    }
-    setConnection('Đang kết nối…');
-    socket = new WebSocket(webSocketUrl());
-    socket.addEventListener('open', () => {
-      reconnectDelay = 1000;
-      sendJoin();
-    });
-    socket.addEventListener('message', (event) => {
-      let payload;
-      try {
-        payload = JSON.parse(event.data);
-      } catch {
-        setConnection('Máy chủ gửi dữ liệu không hợp lệ.', true);
-        return;
-      }
-
-      if (payload.type === 'room:joined' && payload.room?.id === activeRoomId) {
-        joinedRoomId = activeRoomId;
-        sessionForm.querySelector('[data-chat-join]').textContent = 'Đổi phòng';
-        setConnection(`Đang ở ${payload.room.name}`);
-        syncRoom(activeRoomId, payload.lastSequence);
-        return;
-      }
-      if (payload.type === 'message:new') {
-        addMessage(payload.message);
-        return;
-      }
-      if (payload.type === 'message:ack') {
-        addMessage(payload.message);
-        if (pending?.clientMessageId === payload.clientMessageId) settlePending();
-        return;
-      }
-      if (payload.type === 'error') {
-        if (pending) {
-          pending.inFlight = false;
-          updatePendingUi(payload.message || 'Gửi thất bại.', true);
-        } else {
-          setFeedback(payload.message || 'Không thể gửi tin nhắn.', true);
-        }
-      }
-    });
-    socket.addEventListener('close', () => {
-      joinedRoomId = null;
-      if (pending) pending.inFlight = false;
-      if (disposed || !activeRoomId) return;
-      setConnection('Mất kết nối · đang thử kết nối lại…', true);
-      if (pending) updatePendingUi('Đang chờ kết nối lại…');
-      reconnectTimer = window.setTimeout(() => {
-        reconnectDelay = Math.min(reconnectDelay * 2, 30000);
-        ensureConnection();
-      }, reconnectDelay);
-    });
-    socket.addEventListener('error', () => {
-      setConnection('Không kết nối được máy chủ chat.', true);
-    });
-  }
-
-  async function fetchMessages(roomId, query) {
-    return requestChat(`/rooms/${encodeURIComponent(roomId)}/messages?${query}`);
-  }
-
-  async function syncRoom(roomId, targetValue) {
-    const generation = ++syncGeneration;
-    const target = BigInt(targetValue);
-    try {
-      const latest = await fetchMessages(roomId, `limit=${CHAT_PAGE_SIZE}`);
-      if (disposed || generation !== syncGeneration || roomId !== activeRoomId) return;
-      historyHasMore = latest.hasMore;
-      for (const message of latest.items) addMessage(message);
-      setHistoryButton();
-
-      const stored = getCursorFromStorage(roomId);
-      if (stored === null || stored > target) {
-        lastSequence = target;
-        persistCursor();
-        advanceCursor();
-      } else {
-        lastSequence = stored;
-        advanceCursor();
-        while (lastSequence < target) {
-          const page = await fetchMessages(
-            roomId,
-            `after=${lastSequence}&through=${target}&limit=${CATCH_UP_PAGE_SIZE}`
-          );
-          if (disposed || generation !== syncGeneration || roomId !== activeRoomId) return;
-          if (!page.items.length) {
-            throw new ChatApiError('Không thể đồng bộ đầy đủ lịch sử tin nhắn.');
-          }
-          const previous = lastSequence;
-          for (const message of page.items) addMessage(message);
-          advanceCursor();
-          if (lastSequence === previous) {
-            throw new ChatApiError('Lịch sử chat có khoảng trống sequence; chưa thể xác nhận đồng bộ.');
-          }
-        }
-      }
-      if (disposed || generation !== syncGeneration || roomId !== activeRoomId) return;
-      setConnection(`Đang ở ${roomSelect.selectedOptions[0]?.textContent || 'phòng chat'}`);
-      setFeedback('');
-      if (pending?.roomId === roomId) {
-        if (socket?.readyState === WebSocket.OPEN && joinedRoomId === roomId) {
-          sendPending();
-        }
-      } else {
-        sendButton.disabled = false;
-      }
-    } catch (error) {
-      if (disposed || generation !== syncGeneration) return;
-      setConnection('Đã kết nối nhưng chưa đồng bộ xong.', true);
-      setFeedback(error.message, true);
-      window.setTimeout(() => {
-        if (!disposed && joinedRoomId === roomId) syncRoom(roomId, target.toString());
-      }, 3000);
-    }
+    setSendStatus('Đã gửi');
+    updateComposerState();
   }
 
   function clearImagePreview() {
@@ -519,76 +351,212 @@ export async function renderChatPage(main, isCurrent = () => true) {
     removeImageButton.hidden = true;
   }
 
-  async function uploadPendingImage() {
-    if (!pending.file || pending.imageUploadId) return;
-    const currentPending = pending;
-    currentPending.uploading = true;
-    const form = new FormData();
-    form.append('image', currentPending.file);
+  // Đổi phòng: rời phòng cũ trước rồi mới join phòng mới.
+  function changeRoom() {
+    if (!socket || socket.readyState !== WebSocket.OPEN || !activeRoomSlug) return;
+    if (joinedRoomSlug && joinedRoomSlug !== activeRoomSlug) {
+      socket.send(JSON.stringify({ type: 'room:leave' }));
+      joinedRoomSlug = null;
+    }
+    socket.send(JSON.stringify({ type: 'room:join', room_slug: activeRoomSlug }));
+  }
+
+  function ensureConnection() {
+    if (disposed || !activeRoomSlug ||
+        (socket && [WebSocket.OPEN, WebSocket.CONNECTING].includes(socket.readyState))) {
+      return;
+    }
+    setConnection('Đang kết nối…');
+    socket = new WebSocket(webSocketUrl());
+    socket.addEventListener('open', () => {
+      reconnectDelay = 1000;
+      changeRoom();
+    });
+    socket.addEventListener('message', (event) => {
+      let payload;
+      try {
+        payload = JSON.parse(event.data);
+      } catch {
+        setConnection('Máy chủ gửi dữ liệu không hợp lệ.', true);
+        return;
+      }
+
+      if (payload.type === 'room:joined' && payload.room?.slug === activeRoomSlug) {
+        joinedRoomSlug = activeRoomSlug;
+        joinButton.textContent = 'Đổi phòng';
+        setConnection(`Đang ở ${payload.room.name}`);
+        syncRoom(activeRoomSlug);
+        return;
+      }
+      if (payload.type === 'message:new') {
+        addMessage(payload.message);
+        return;
+      }
+      if (payload.type === 'message:ack') {
+        addMessage(payload.message);
+        if (pending && pending.clientMsgId === payload.client_msg_id) settlePending(payload.message);
+        return;
+      }
+      if (payload.type === 'error') {
+        if (pending && pending.inFlight) {
+          pending.inFlight = false;
+          pending.failed = true;
+          setSendStatus(`Gửi thất bại: ${payload.message || 'lỗi máy chủ'}`, true);
+          updateComposerState();
+        } else {
+          setFeedback(payload.message || 'Không thể gửi tin nhắn.', true);
+        }
+      }
+    });
+    socket.addEventListener('close', () => {
+      joinedRoomSlug = null;
+      if (pending && pending.inFlight) {
+        pending.inFlight = false;
+        if (!pending.failed) setSendStatus('Đang chờ kết nối lại…');
+        updateComposerState();
+      }
+      if (disposed || !activeRoomSlug) return;
+      setConnection('Mất kết nối · đang thử kết nối lại…', true);
+      reconnectTimer = window.setTimeout(() => {
+        reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+        ensureConnection();
+      }, reconnectDelay);
+    });
+    socket.addEventListener('error', () => {
+      setConnection('Không kết nối được máy chủ chat.', true);
+    });
+  }
+
+  function addMessage(message) {
+    const stickToBottom = messageList.scrollHeight - messageList.scrollTop - messageList.clientHeight < 100;
+    if (!mergeMessage(message)) return;
+    renderMessages(stickToBottom);
+  }
+
+  async function fetchMessages(roomSlug, query) {
+    return requestChat(`/rooms/${encodeURIComponent(roomSlug)}/messages?${query}`);
+  }
+
+  // Đồng bộ tin nhắn có id > lastSeenId của phòng hiện tại sau khi join/reconnect.
+  async function syncRoom(roomSlug) {
+    const generation = ++syncGeneration;
+    const stale = () => disposed || generation !== syncGeneration || roomSlug !== activeRoomSlug;
     try {
-      const uploaded = await requestChat('/uploads', { method: 'POST', body: form });
-      if (pending === currentPending) currentPending.imageUploadId = uploaded.id;
-    } finally {
-      currentPending.uploading = false;
+      if (lastSeenId === null) {
+        const latest = await fetchMessages(roomSlug, `limit=${CHAT_PAGE_SIZE}`);
+        if (stale()) return;
+        historyHasMore = latest.hasMore;
+        for (const message of latest.items) mergeMessage(message);
+        lastSeenId = latest.items.reduce((highest, message) => Math.max(highest, message.id), 0);
+        persistSeen();
+        renderMessages(true);
+        setHistoryButton();
+      }
+
+      for (;;) {
+        const page = await fetchMessages(roomSlug, `after_id=${lastSeenId}&limit=${CATCH_UP_PAGE_SIZE}`);
+        if (stale()) return;
+        for (const message of page.items) mergeMessage(message);
+        if (page.items.length) {
+          lastSeenId = page.items.reduce((highest, message) => Math.max(highest, message.id), lastSeenId);
+          persistSeen();
+          renderMessages(true);
+        }
+        if (!page.hasMore) break;
+      }
+
+      if (stale()) return;
+      setFeedback('');
+      if (pending?.roomSlug === roomSlug && joinedRoomSlug === roomSlug) {
+        if (pending.failed) {
+          setSendStatus('Gửi thất bại · bấm Thử lại để gửi lại.', true);
+        } else {
+          setSendStatus('Đang gửi…');
+          sendPending();
+        }
+      }
+      updateComposerState();
+    } catch (error) {
+      if (stale()) return;
+      setConnection('Đã kết nối nhưng chưa đồng bộ xong.', true);
+      setFeedback(error.message, true);
+      window.setTimeout(() => {
+        if (!disposed && joinedRoomSlug === roomSlug) syncRoom(roomSlug);
+      }, 3000);
     }
   }
 
+  async function uploadPendingImage(current) {
+    if (!current.file || current.attachmentId) return;
+    const form = new FormData();
+    form.append('image', current.file);
+    setSendStatus('Đang tải ảnh…');
+    const uploaded = await requestChat('/uploads', { method: 'POST', body: form });
+    if (pending === current) current.attachmentId = uploaded.attachment_id;
+  }
+
   function sendPending() {
-    if (!pending || disposed || pending.inFlight || pending.uploading) return;
-    if (!socket || socket.readyState !== WebSocket.OPEN || joinedRoomId !== pending.roomId) {
-      updatePendingUi('Đang chờ kết nối lại…');
+    if (!pending || disposed || pending.inFlight) return;
+    if (!socket || socket.readyState !== WebSocket.OPEN || joinedRoomSlug !== pending.roomSlug) {
+      setSendStatus('Đang chờ kết nối lại…');
       ensureConnection();
+      updateComposerState();
       return;
     }
 
-    const currentPending = pending;
-    currentPending.inFlight = true;
-    updatePendingUi(pending.file && !pending.imageUploadId ? 'Đang tải ảnh…' : 'Đang gửi…');
-    uploadPendingImage()
+    const current = pending;
+    current.inFlight = true;
+    current.failed = false;
+    setSendStatus(current.attachmentId && current.file ? 'Đang gửi…' : 'Đang gửi…');
+    updateComposerState();
+
+    uploadPendingImage(current)
       .then(() => {
-        if (disposed || pending !== currentPending) return;
-        if (socket?.readyState !== WebSocket.OPEN || joinedRoomId !== pending.roomId) {
-          currentPending.inFlight = false;
-          updatePendingUi('Đang chờ kết nối lại…');
+        if (disposed || pending !== current) return;
+        if (!socket || socket.readyState !== WebSocket.OPEN || joinedRoomSlug !== current.roomSlug) {
+          current.inFlight = false;
+          setSendStatus('Đang chờ kết nối lại…');
+          updateComposerState();
           ensureConnection();
           return;
         }
         socket.send(JSON.stringify({
           type: 'message:send',
-          roomId: pending.roomId,
-          clientMessageId: pending.clientMessageId,
-          senderName: pending.senderName,
-          content: pending.content,
-          imageUploadId: pending.imageUploadId
+          room_slug: current.roomSlug,
+          client_msg_id: current.clientMsgId,
+          sender_name: current.senderName,
+          body: current.body,
+          attachment_id: current.attachmentId
         }));
-        updatePendingUi('Đang chờ máy chủ xác nhận…');
       })
       .catch((error) => {
-        if (pending !== currentPending) return;
-        currentPending.inFlight = false;
-        updatePendingUi(error.message, true);
+        if (pending !== current) return;
+        current.inFlight = false;
+        current.failed = true;
+        setSendStatus(`Gửi thất bại: ${error.message}`, true);
+        updateComposerState();
       });
   }
 
   function cancelPending() {
     if (!pending) return;
     pending = null;
+    setSendStatus('');
     setFeedback('Tin chưa gửi đã được hủy. Nội dung vẫn còn trong trình soạn thảo.');
-    sendStatus.textContent = '';
-    updatePendingUi('');
+    updateComposerState();
   }
 
   sessionForm.addEventListener('submit', (event) => {
     event.preventDefault();
-    const roomId = roomSelect.value;
+    const roomSlug = roomSelect.value;
     const senderName = nameInput.value.trim();
     if (!senderName) {
       setFeedback('Vui lòng nhập tên hiển thị.', true);
       nameInput.focus();
       return;
     }
-    if (pending && pending.roomId !== roomId) {
-      roomSelect.value = activeRoomId;
+    if (pending && pending.roomSlug !== roomSlug) {
+      roomSelect.value = activeRoomSlug;
       setFeedback('Hãy gửi hoặc hủy tin đang chờ trước khi đổi phòng.', true);
       return;
     }
@@ -597,22 +565,22 @@ export async function renderChatPage(main, isCurrent = () => true) {
       setFeedback('Hãy gửi hoặc hủy tin đang chờ trước khi đổi tên hiển thị.', true);
       return;
     }
-    const changedRoom = roomId !== activeRoomId;
-    activeRoomId = roomId;
-    joinedRoomId = null;
+    const changedRoom = roomSlug !== activeRoomSlug;
+    activeRoomSlug = roomSlug;
     if (changedRoom) {
       syncGeneration += 1;
-      lastSequence = null;
       messages.clear();
+      clientMessageIds.clear();
       historyHasMore = false;
+      lastSeenId = readSeenId(roomSlug);
       renderMessages();
       setHistoryButton();
-      sessionForm.querySelector('[data-chat-join]').textContent = 'Vào phòng';
+      joinButton.textContent = 'Vào phòng';
     }
     sendButton.disabled = true;
     setFeedback('');
     ensureConnection();
-    sendJoin();
+    if (socket && socket.readyState === WebSocket.OPEN) changeRoom();
     if (pending) pending.senderName = senderName;
     setConnection(`Đang tham gia ${roomSelect.selectedOptions[0]?.textContent || 'phòng chat'}…`);
   });
@@ -623,16 +591,14 @@ export async function renderChatPage(main, isCurrent = () => true) {
       sendPending();
       return;
     }
-    if (!activeRoomId || !joinedRoomId) {
+    if (!activeRoomSlug || !joinedRoomSlug) {
       setFeedback('Hãy nhập tên và tham gia phòng trước khi gửi.', true);
       return;
     }
-    const content = quill.getContents();
+    const body = quill.root.innerHTML;
+    const text = quill.getText().trim();
     const file = imageInput.files?.[0] || null;
-    const visibleText = content.ops.some((operation) =>
-      typeof operation.insert === 'string' && operation.insert.replace(/\s/g, '').length > 0
-    );
-    if (!visibleText && !file) {
+    if (!text && !file) {
       setFeedback('Hãy nhập nội dung hoặc đính kèm ảnh.', true);
       return;
     }
@@ -641,16 +607,18 @@ export async function renderChatPage(main, isCurrent = () => true) {
       return;
     }
     pending = {
-      clientMessageId: crypto.randomUUID(),
-      roomId: activeRoomId,
+      clientMsgId: crypto.randomUUID(),
+      roomSlug: activeRoomSlug,
       senderName: nameInput.value.trim(),
-      content,
+      body,
       file,
-      imageUploadId: null,
+      attachmentId: null,
       inFlight: false,
-      uploading: false
+      failed: false
     };
     setFeedback('');
+    setSendStatus('Đang gửi…');
+    updateComposerState();
     sendPending();
   });
 
@@ -678,16 +646,14 @@ export async function renderChatPage(main, isCurrent = () => true) {
   cancelButton.addEventListener('click', cancelPending);
 
   loadOlderButton.addEventListener('click', async () => {
-    if (!activeRoomId || !messages.size) return;
+    if (!activeRoomSlug || !messages.size) return;
     loadOlderButton.disabled = true;
     try {
-      const oldest = [...messages.keys()].reduce((minimum, sequence) =>
-        BigInt(sequence) < BigInt(minimum) ? sequence : minimum
-      );
+      const oldest = Math.min(...messages.keys());
       const oldHeight = messageList.scrollHeight;
       const oldScrollTop = messageList.scrollTop;
-      const page = await fetchMessages(activeRoomId, `before=${oldest}&limit=${CHAT_PAGE_SIZE}`);
-      for (const message of page.items) messages.set(message.sequence, message);
+      const page = await fetchMessages(activeRoomSlug, `before_id=${oldest}&limit=${CHAT_PAGE_SIZE}`);
+      for (const message of page.items) mergeMessage(message);
       historyHasMore = page.hasMore;
       setHistoryButton();
       renderMessages(false);
