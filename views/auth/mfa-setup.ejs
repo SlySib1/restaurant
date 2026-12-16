@@ -1,0 +1,36 @@
+<%- include('../partials/header', { title: 'Thiết lập MFA' }) %>
+<p class="eyebrow">Bảo mật tài khoản</p>
+<h1>Thiết lập ứng dụng xác thực</h1>
+<p class="page-intro">Quét mã QR bằng ứng dụng xác thực (Google Authenticator, Microsoft Authenticator, Authy...), sau đó nhập mã 6 chữ số để xác nhận. MFA chỉ được bật sau khi mã đúng.</p>
+
+<% if (errors && errors.length) { %>
+  <div class="error-box" role="alert"><% errors.forEach(error => { %><p><%= error %></p><% }) %></div>
+<% } %>
+
+<section class="panel mfa-panel">
+  <div class="mfa-setup-grid">
+    <div>
+      <h2>Quét mã QR</h2>
+      <img class="mfa-qr" src="<%= qrDataUri %>" alt="Mã QR thiết lập xác thực hai bước" width="220" height="220">
+    </div>
+    <div>
+      <h2>Hoặc nhập secret thủ công</h2>
+      <p>Chọn loại "Thời gian (TOTP)" trong ứng dụng rồi nhập secret sau:</p>
+      <p><code class="mfa-secret"><%= formattedSecret %></code></p>
+      <p class="hint">Secret chỉ hiển thị trong bước thiết lập này. Hệ thống lưu secret đã mã hoá ở server và không hiển thị lại sau khi bật MFA.</p>
+    </div>
+  </div>
+
+  <form action="/auth/mfa/enable" method="POST" class="form-stack">
+    <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+    <div class="field">
+      <label for="code">Mã xác thực 6 chữ số</label>
+      <input id="code" class="otp-input" type="text" name="code" inputmode="numeric" pattern="[0-9]*" maxlength="6" required autocomplete="one-time-code" autofocus>
+    </div>
+    <div class="button-row">
+      <button type="submit">Xác nhận và bật MFA</button>
+      <a class="button button-secondary" href="/auth/mfa">Quay lại</a>
+    </div>
+  </form>
+</section>
+<%- include('../partials/footer') %>

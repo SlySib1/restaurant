@@ -1,0 +1,17 @@
+<%- include('../partials/header', { title: 'Mã khôi phục MFA' }) %>
+<p class="eyebrow">Bảo mật tài khoản</p>
+<h1><%= heading %></h1>
+<p class="page-intro"><%= note %></p>
+
+<section class="panel mfa-panel">
+  <h2>Mã khôi phục dùng một lần</h2>
+  <ol class="mfa-codes">
+    <% codes.forEach(code => { %><li><code><%= code %></code></li><% }) %>
+  </ol>
+  <div class="notice-box">Mỗi mã chỉ dùng được một lần khi đăng nhập thay cho mã TOTP. Dùng lại một mã đã dùng sẽ bị từ chối.</div>
+  <div class="button-row">
+    <a class="button" href="/auth/mfa">Quản lý MFA</a>
+    <a class="button button-secondary" href="/dishes">Về trang thực đơn</a>
+  </div>
+</section>
+<%- include('../partials/footer') %>

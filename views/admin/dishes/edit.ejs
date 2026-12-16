@@ -1,19 +1,47 @@
 <%- include('../../partials/header', { title: 'Sửa món ăn' }) %>
-<p class="eyebrow">Cập nhật thực đơn</p>
+<%
+  const user = currentUser;
+  const isAdmin = user.role === 'admin';
+%>
+<p class="eyebrow">Cập nhật thực đơn · <%= ROLE_LABELS[user.role] || user.role %></p>
 <h1>Sửa món ăn</h1>
 <p class="page-intro">Mã bản ghi #<%= dish.id %> · Chỉnh sửa thông tin và hình ảnh món ăn.</p>
 
 <% if (errors.length > 0) { %>
-  <div class="error-box"><% errors.forEach(err => { %><p><%= err %></p><% }) %></div>
+  <div class="error-box" role="alert"><% errors.forEach(err => { %><p><%= err %></p><% }) %></div>
 <% } %>
 
 <section class="panel">
+  <% if (!isAdmin) { %>
+    <div class="notice-box">
+      Món đang ở trạng thái <strong><%= dish.status %></strong> và thuộc đầu bếp <strong><%= dish.owner ? `${dish.owner.name} (#${dish.owner.id})` : 'chưa gán' %></strong>.
+      Biên tập viên chỉ sửa được món <strong>draft</strong> của chính mình; trạng thái và đầu bếp sở hữu chỉ quản trị viên mới đổi được.
+    </div>
+  <% } %>
   <form action="/admin/dishes/<%= dish.id %>?_method=PATCH" method="POST" enctype="multipart/form-data" class="form-stack">
     <input type="hidden" name="_csrf" value="<%= csrfToken %>">
     <div class="field"><label for="name">Tên món</label><input id="name" type="text" name="name" value="<%= dish.name %>" required></div>
     <div class="field"><label for="description">Mô tả</label><textarea id="description" name="description"><%= dish.description %></textarea></div>
     <div class="field"><label for="price">Giá (VNĐ)</label><input id="price" type="number" step="0.01" min="0" name="price" value="<%= dish.price %>" required></div>
     <div class="field"><label for="category">Danh mục</label><input id="category" type="text" name="category" value="<%= dish.category %>"></div>
+    <% if (isAdmin) { %>
+    <div class="field">
+      <label for="chefId">Đầu bếp sở hữu (chefId) <span class="hint">— chỉ admin</span></label>
+      <select id="chefId" name="chefId">
+        <option value="">— Không gán —</option>
+        <% chefs.forEach(chefOption => { %>
+          <option value="<%= chefOption.id %>" <%= dish.chefId === chefOption.id ? 'selected' : '' %>><%= chefOption.name %> (#<%= chefOption.id %>)</option>
+        <% }) %>
+      </select>
+    </div>
+    <div class="field">
+      <label for="status">Trạng thái <span class="hint">— chỉ admin</span></label>
+      <select id="status" name="status">
+        <option value="draft" <%= dish.status === 'draft' ? 'selected' : '' %>>draft — Bản nháp</option>
+        <option value="published" <%= dish.status === 'published' ? 'selected' : '' %>>published — Đã xuất bản</option>
+      </select>
+    </div>
+    <% } %>
     <fieldset class="relation-picker">
       <legend>Đầu bếp có thể chế biến <span class="hint">(chọn ít nhất một)</span></legend>
       <% chefs.forEach(chefOption => { %>

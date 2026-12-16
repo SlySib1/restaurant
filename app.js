@@ -6,7 +6,14 @@ const session = require('express-session');
 const path = require('path');
 
 const { PrismaSessionStore } = require('./lib/sessionStore');
-const { ensureCsrf, csrfProtect, exposeFlash, attachCurrentUser, requireAdmin } = require('./lib/authMiddleware');
+const {
+  ensureCsrf,
+  csrfProtect,
+  exposeFlash,
+  attachCurrentUser,
+  requirePanelAuth
+} = require('./lib/authMiddleware');
+const authz = require('./lib/authz');
 const { mailDriver } = require('./lib/mailer');
 const { apiCors } = require('./lib/cors');
 
@@ -62,11 +69,19 @@ app.use(csrfProtect);
 app.use(exposeFlash);
 app.use(attachCurrentUser);
 
+// Hàm phân quyền dùng chung cho view (chỉ để ẩn/hiện giao diện; server vẫn kiểm tra lại).
+app.use((req, res, next) => {
+  res.locals.authz = authz;
+  res.locals.ROLE_LABELS = authz.ROLE_LABELS;
+  next();
+});
+
 app.set('view engine', 'ejs');
 app.set('views', path.join(__dirname, 'views'));
 
 // Import Routers
 const authRouter = require('./routes/auth');
+const authMfaRouter = require('./routes/authMfa');
 const userRouter = require('./routes/user');
 const catalogRouter = require('./routes/catalog');
 const adminDishRouter = require('./routes/adminDishes');
@@ -75,15 +90,17 @@ const adminIngredientRouter = require('./routes/adminIngredients');
 const spaRouter = require('./routes/spa');
 
 // Routes
+app.use('/auth/mfa', authMfaRouter);
 app.use('/auth', authRouter);
 app.use('/spa', spaRouter);
 app.use('/dishes', userRouter);
 app.use('/', catalogRouter);
 
-// Toàn bộ khu vực quản trị SSR giữ nguyên như Block 8 (yêu cầu đăng nhập với quyền admin).
-app.use('/admin/dishes', requireAdmin, adminDishRouter);
-app.use('/admin/chefs', requireAdmin, adminChefRouter);
-app.use('/admin/ingredients', requireAdmin, adminIngredientRouter);
+// Khu vực quản trị SSR (Bài 2): yêu cầu đăng nhập đầy đủ + role viewer/editor/admin.
+// Phiên đang chờ MFA không có userId nên bị chuyển về /auth/login.
+app.use('/admin/dishes', requirePanelAuth, adminDishRouter);
+app.use('/admin/chefs', requirePanelAuth, adminChefRouter);
+app.use('/admin/ingredients', requirePanelAuth, adminIngredientRouter);
 
 app.get('/', (req, res) => {
   res.redirect('/dishes');

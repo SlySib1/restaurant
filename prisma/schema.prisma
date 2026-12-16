@@ -16,9 +16,15 @@ model Dish {
   category    String
   imageUrl    String?
   available   Boolean  @default(true)
+  // Bài 2: đầu bếp sở hữu món (ABAC) và trạng thái draft/published.
+  chefId      Int?
+  status      String   @default("published")
   createdAt   DateTime @default(now())
   chefs       Chef[]       @relation("DishChefs")
   ingredients Ingredient[] @relation("DishIngredients")
+  owner       Chef?        @relation("DishOwner", fields: [chefId], references: [id], onDelete: SetNull)
+
+  @@index([chefId])
 }
 
 model Chef {
@@ -27,7 +33,9 @@ model Chef {
   specialty String
   imageUrl  String?
   createdAt DateTime @default(now())
-  dishes    Dish[]   @relation("DishChefs")
+  dishes       Dish[] @relation("DishChefs")
+  ownedDishes  Dish[] @relation("DishOwner")
+  users        User[] @relation("UserChef")
 }
 
 model Ingredient {
@@ -44,17 +52,40 @@ model User {
   name                String
   email               String   @unique
   passwordHash        String
-  role                String   @default("customer")
+  role                String   @default("viewer")
   avatarUrl           String?
   emailVerifiedAt     DateTime?
   // Tăng lên mỗi khi đổi/đặt lại mật khẩu để thu hồi mọi JWT đã cấp trước đó.
   tokenVersion        Int      @default(0)
+  // Bài 2: hồ sơ đầu bếp gắn với tài khoản (editor chỉ sửa món có chefId trùng).
+  chefId              Int?
+  // Bài 2: MFA TOTP. Secret luôn lưu dạng mã hoá AES-256-GCM (mfaSecret).
+  mfaEnabled          Boolean  @default(false)
+  totpSecret          String?
+  pendingTotpSecret   String?
+  lastTotpStep        BigInt?
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
+  chef                Chef?    @relation("UserChef", fields: [chefId], references: [id], onDelete: SetNull)
   sessions            Session[]
   verificationTokens  EmailVerificationToken[]
   passwordResetTokens PasswordResetToken[]
   refreshTokens       RefreshToken[]
+  recoveryCodes       RecoveryCode[]
+
+  @@index([chefId])
+}
+
+// Mã khôi phục MFA dùng một lần: chỉ lưu hash SHA-256, không lưu mã gốc.
+model RecoveryCode {
+  id        String    @id @default(cuid())
+  userId    String
+  codeHash  String    @unique
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
 }
 
 // Phiên đăng nhập lưu trong database, không lưu token trong localStorage/sessionStorage.

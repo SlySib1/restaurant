@@ -6,9 +6,18 @@ const { issueCaptchaToken, verifyCaptchaToken } = require('../../lib/captchaToke
 const {
   getLoginThrottle,
   recordLoginFailure,
-  clearLoginFailures
+  lockLoginFailures,
+  clearLoginFailures,
+  LOCK_THRESHOLD,
+  LOCK_MINUTES
 } = require('../../lib/loginThrottle');
-const { signAccessToken, accessTtlSeconds } = require('../../lib/jwt');
+const {
+  signAccessToken,
+  accessTtlSeconds,
+  signMfaToken,
+  verifyMfaToken,
+  MFA_CHALLENGE_TTL_SECONDS
+} = require('../../lib/jwt');
 const {
   readRefreshCookie,
   setRefreshCookie,
@@ -18,6 +27,7 @@ const {
   revokeRefreshToken
 } = require('../../lib/refreshTokens');
 const authService = require('../../lib/authService');
+const mfaService = require('../../lib/mfaService');
 const { captchaSvg } = require('../../lib/captcha');
 const { isAllowedOrigin } = require('../../lib/cors');
 const { requireApiAuth } = require('../../lib/apiAuth');
@@ -27,14 +37,21 @@ const {
   apiOtpLimiter,
   apiResendOtpLimiter,
   apiForgotPasswordLimiter,
-  apiResetPasswordLimiter
+  apiResetPasswordLimiter,
+  apiMfaVerifyLimiter
 } = require('../../lib/rateLimits');
 
 const router = express.Router();
 
 function publicUser(user) {
-  // Role luôn lấy từ bản ghi database, không lấy từ body/header do client gửi.
-  return { id: user.id, name: user.name, email: user.email, role: user.role };
+  // Role và chefId luôn lấy từ bản ghi database, không lấy từ body/header do client gửi.
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    chefId: user.chefId === undefined ? null : user.chefId
+  };
 }
 
 function clientBaseUrl(req) {
@@ -159,7 +176,7 @@ router.post('/resend-otp', apiResendOtpLimiter, async (req, res) => {
   });
 });
 
-// ---- Đăng nhập (trả JWT) ----
+// ---- Đăng nhập (trả JWT; nếu tài khoản bật MFA thì trả token chờ MFA) ----
 router.post('/login', apiLoginLimiter, async (req, res) => {
   const body = req.body || {};
   const email = security.normalizeEmail(body.email);
@@ -220,6 +237,17 @@ router.post('/login', apiLoginLimiter, async (req, res) => {
       return fail(res, 200, 'ACCOUNT_NOT_ACTIVATED', 'Tài khoản chưa được kích hoạt. Vui lòng nhập mã xác minh đã gửi tới email.');
     }
 
+    // Bài 2: tài khoản đã bật MFA — mật khẩu đúng chưa đủ. Không trả accessToken,
+    // không đặt refresh cookie; chỉ trả token chờ MFA (5 phút) để gọi /api/auth/mfa/verify.
+    if (user.mfaEnabled) {
+      return ok(res, 200, {
+        mfaRequired: true,
+        mfaToken: signMfaToken(user),
+        expiresIn: MFA_CHALLENGE_TTL_SECONDS,
+        message: 'Nhập mã xác thực hai bước (TOTP hoặc mã khôi phục) để hoàn tất đăng nhập.'
+      });
+    }
+
     await clearLoginFailures(email);
 
     const accessToken = signAccessToken(user);
@@ -234,6 +262,102 @@ router.post('/login', apiLoginLimiter, async (req, res) => {
     });
   } catch (error) {
     console.error('Lỗi đăng nhập API:', error);
+    return fail(res, 500, 'INTERNAL_ERROR', 'Máy chủ đang gặp sự cố. Vui lòng thử lại sau.');
+  }
+});
+
+// ---- Bước 2 khi đăng nhập API: xác thực MFA bằng mã TOTP hoặc mã khôi phục ----
+router.post('/mfa/verify', apiMfaVerifyLimiter, async (req, res) => {
+  const body = req.body || {};
+  const code = String(body.code || '').replace(/\s+/g, '');
+  const recoveryCode = String(body.recoveryCode || '').trim();
+
+  let payload;
+  try {
+    payload = verifyMfaToken(String(body.mfaToken || ''));
+  } catch (error) {
+    payload = null;
+  }
+  if (!payload || typeof payload.sub !== 'string') {
+    return fail(res, 401, 'UNAUTHORIZED', 'Phiên xác thực hai bước không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại.');
+  }
+  if (!code && !recoveryCode) {
+    return fail(res, 400, 'MFA_INVALID', 'Vui lòng nhập mã xác thực hoặc mã khôi phục.');
+  }
+
+  try {
+    const user = await prisma.user.findUnique({ where: { id: payload.sub } });
+    if (!user || !user.emailVerifiedAt || !user.mfaEnabled) {
+      return fail(res, 401, 'UNAUTHORIZED', 'Phiên xác thực hai bước không hợp lệ. Vui lòng đăng nhập lại.');
+    }
+    // Đặt lại mật khẩu làm tăng tokenVersion → token chờ MFA cấp trước đó hết hiệu lực.
+    if ((Number(user.tokenVersion) || 0) !== Number(payload.tv)) {
+      return fail(res, 401, 'UNAUTHORIZED', 'Phiên xác thực hai bước đã hết hiệu lực. Vui lòng đăng nhập lại.');
+    }
+
+    const throttle = await getLoginThrottle(user.email);
+    if (throttle.locked) {
+      res.set('Retry-After', String(throttle.retryAfterSeconds));
+      return fail(
+        res,
+        429,
+        'RATE_LIMITED',
+        'Tài khoản tạm thời bị khoá do nhập sai quá nhiều lần. Vui lòng thử lại sau.',
+        { retryAfterSeconds: throttle.retryAfterSeconds }
+      );
+    }
+
+    const result = await mfaService.verifySecondFactor(user, {
+      code: recoveryCode ? undefined : code,
+      recoveryCode: recoveryCode || undefined
+    });
+
+    if (!result.ok) {
+      if (result.reason === 'replayed') {
+        // Dùng lại mã TOTP hoặc mã khôi phục đã dùng: từ chối và khoá tạm ngay.
+        const locked = await lockLoginFailures(user.email);
+        res.set('Retry-After', String(locked.retryAfterSeconds));
+        return fail(
+          res,
+          429,
+          'RATE_LIMITED',
+          'Mã xác thực đã được dùng trước đó nên bị từ chối. Tài khoản tạm thời bị khoá. Vui lòng thử lại sau.',
+          { retryAfterSeconds: locked.retryAfterSeconds }
+        );
+      }
+      const status = await recordLoginFailure(user.email);
+      if (status.locked) {
+        res.set('Retry-After', String(status.retryAfterSeconds));
+        return fail(
+          res,
+          429,
+          'RATE_LIMITED',
+          'Tài khoản tạm thời bị khoá do nhập sai quá nhiều lần. Vui lòng thử lại sau.',
+          { retryAfterSeconds: status.retryAfterSeconds }
+        );
+      }
+      return fail(
+        res,
+        400,
+        'MFA_INVALID',
+        recoveryCode ? 'Mã khôi phục không đúng hoặc đã được dùng.' : 'Mã xác thực không đúng.',
+        { attemptsRemaining: Math.max(LOCK_THRESHOLD - status.failedCount, 0) }
+      );
+    }
+
+    await clearLoginFailures(user.email);
+
+    const accessToken = signAccessToken(user);
+    const refresh = await issueRefreshToken(user.id, body.rememberMe === true || body.rememberMe === 'true');
+    setRefreshCookie(res, req, refresh);
+    return ok(res, 200, {
+      accessToken,
+      tokenType: 'Bearer',
+      expiresIn: accessTtlSeconds(),
+      user: publicUser(user)
+    });
+  } catch (error) {
+    console.error('Lỗi xác thực MFA API:', error);
     return fail(res, 500, 'INTERNAL_ERROR', 'Máy chủ đang gặp sự cố. Vui lòng thử lại sau.');
   }
 });
@@ -313,6 +437,8 @@ router.post('/reset-password/:token', apiResetPasswordLimiter, async (req, res) 
   }
 
   const passwordHash = await security.hashPassword(password);
+  // Đặt lại mật khẩu thu hồi phiên/token nhưng KHÔNG tắt MFA (mfaEnabled, totpSecret,
+  // RecoveryCode giữ nguyên), nên lần đăng nhập sau vẫn phải qua bước MFA.
   await authService.consumePasswordReset(record, passwordHash);
 
   // Không trả accessToken: người dùng phải đăng nhập lại bằng mật khẩu mới.

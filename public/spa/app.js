@@ -17,6 +17,25 @@
 
   const ROLE_LABELS = { customer: 'Khách', viewer: 'Người xem', editor: 'Biên tập viên', admin: 'Quản trị viên' };
 
+  // Bài 2: bản sao quy tắc RBAC/ABAC phía client — CHỈ để ẩn/hiện giao diện.
+  // Server luôn kiểm tra lại role, chefId, status trên dữ liệu đọc từ database.
+  const PANEL_ROLES = ['viewer', 'editor', 'admin'];
+  function isPanelUser(user) { return Boolean(user && PANEL_ROLES.includes(user.role)); }
+  function canRole(role, action) {
+    if (action === 'read') return PANEL_ROLES.includes(role);
+    if (action === 'delete') return role === 'admin';
+    return role === 'editor' || role === 'admin';
+  }
+  function canCreateDish(user) {
+    return Boolean(user && (user.role === 'admin' || (user.role === 'editor' && user.chefId)));
+  }
+  function canEditDish(user, dish) {
+    if (!user || !dish) return false;
+    if (user.role === 'admin') return true;
+    if (user.role !== 'editor' || !user.chefId) return false;
+    return Number(dish.chefId) === Number(user.chefId) && dish.status === 'draft';
+  }
+
   // ---------------- DOM helpers ----------------
   function h(tag, props, ...children) {
     const node = document.createElement(tag);
@@ -168,7 +187,7 @@
     clear(navLinks);
     clear(authBox);
     navLinks.append(h('a', { href: '/spa/dishes', 'data-link': true, text: 'Thực đơn (API)' }));
-    if (state.user) navLinks.append(h('a', { href: '/spa/admin/dishes', 'data-link': true, text: 'Quản trị (API)' }));
+    if (isPanelUser(state.user)) navLinks.append(h('a', { href: '/spa/admin/dishes', 'data-link': true, text: 'Quản trị (API)' }));
     navLinks.append(h('a', { href: '/dishes', text: 'Bản SSR' }));
 
     if (state.user) {
@@ -178,6 +197,7 @@
           h('span', { class: 'badge badge-admin', text: ROLE_LABELS[state.user.role] || state.user.role })
         )
       );
+      authBox.append(h('a', { class: 'nav-login', href: '/auth/mfa', text: 'Bảo mật MFA' }));
       authBox.append(h('button', {
         type: 'button',
         class: 'button button-secondary button-small',
@@ -223,6 +243,12 @@
     if (route.guarded && !state.user) {
       // Route guard cho /spa/admin/*: chưa có phiên thì chuyển về đăng nhập.
       navigateTo('/spa/login?next=' + encodeURIComponent(ctx.path + location.search), { replace: true });
+      return;
+    }
+    if (route.guarded && !isPanelUser(state.user)) {
+      // Chỉ là giao diện: API vẫn trả 403 nếu tài khoản không đủ quyền.
+      clear(app);
+      app.append(errorBox(['Tài khoản của bạn không có quyền vào khu vực quản trị (cần role viewer, editor hoặc admin).']));
       return;
     }
 
@@ -379,7 +405,7 @@
     };
   }
 
-  // ---------------- View: đăng nhập ----------------
+  // ---------------- View: đăng nhập (2 bước nếu tài khoản bật MFA) ----------------
   function renderLogin(container) {
     const params = new URLSearchParams(location.search);
     const next = safeNext(params.get('next'));
@@ -388,9 +414,17 @@
     const emailInput = h('input', { id: 'login-email', type: 'email', maxlength: '254', required: true, autocomplete: 'email', value: params.get('email') || '' });
     const passwordInput = h('input', { id: 'login-password', type: 'password', maxlength: '72', required: true, autocomplete: 'current-password' });
     const rememberInput = h('input', { id: 'login-remember', type: 'checkbox' });
+    const mfaCodeInput = h('input', { id: 'login-mfa-code', class: 'otp-input', type: 'text', inputmode: 'numeric', maxlength: '6', autocomplete: 'one-time-code', placeholder: '••••••' });
+    const mfaRecoveryInput = h('input', { id: 'login-mfa-recovery', type: 'text', maxlength: '20', autocomplete: 'off', placeholder: 'XXXX-XXXX-XXXX' });
+    const mfaBox = h('div', { class: 'form-stack', hidden: true },
+      h('div', { class: 'notice-box', text: 'Tài khoản đã bật xác thực hai bước. Nhập mã 6 chữ số trong ứng dụng xác thực hoặc một mã khôi phục.' }),
+      field('Mã xác thực (TOTP)', mfaCodeInput),
+      field('Hoặc mã khôi phục', mfaRecoveryInput)
+    );
     const captcha = captchaWidget();
     captcha.setVisible(false);
     let captchaRequired = false;
+    let mfaToken = null;
 
     const submitButton = h('button', { type: 'submit', text: 'Đăng nhập' });
     const form = h('form', {
@@ -399,17 +433,48 @@
         event.preventDefault();
         clear(errorSlot);
         submitButton.disabled = true;
-        const body = {
-          email: emailInput.value.trim(),
-          password: passwordInput.value,
-          rememberMe: rememberInput.checked
-        };
-        if (captchaRequired) {
-          body.captcha = captcha.input.value.trim();
-          body.captchaToken = captcha.token();
-        }
         try {
+          if (mfaToken) {
+            // Bước 2: đổi token chờ MFA + mã TOTP/mã khôi phục lấy access token.
+            const mfaBody = { mfaToken, rememberMe: rememberInput.checked };
+            if (mfaCodeInput.value.trim()) mfaBody.code = mfaCodeInput.value.trim();
+            if (mfaRecoveryInput.value.trim()) mfaBody.recoveryCode = mfaRecoveryInput.value.trim();
+            const { data } = await api('/api/auth/mfa/verify', { method: 'POST', body: mfaBody, auth: false });
+            if (data.ok) {
+              state.accessToken = data.accessToken;
+              state.user = data.user;
+              setFlash('success', `Xin chào ${data.user.name}, bạn đã đăng nhập.`);
+              navigateTo(next || '/spa/admin/dishes');
+              return;
+            }
+            if (data.error === 'UNAUTHORIZED') {
+              mfaToken = null;
+              mfaBox.hidden = true;
+              submitButton.textContent = 'Đăng nhập';
+              errorSlot.append(errorBox([data.message || 'Phiên xác thực đã hết hạn. Vui lòng đăng nhập lại.']));
+            } else {
+              errorSlot.append(errorBox([data.message || 'Xác thực hai bước thất bại.']));
+            }
+            return;
+          }
+
+          const body = {
+            email: emailInput.value.trim(),
+            password: passwordInput.value,
+            rememberMe: rememberInput.checked
+          };
+          if (captchaRequired) {
+            body.captcha = captcha.input.value.trim();
+            body.captchaToken = captcha.token();
+          }
           const { data } = await api('/api/auth/login', { method: 'POST', body, auth: false });
+          if (data.ok && data.mfaRequired) {
+            mfaToken = data.mfaToken;
+            mfaBox.hidden = false;
+            submitButton.textContent = 'Xác thực MFA';
+            mfaCodeInput.focus();
+            return;
+          }
           if (data.ok) {
             state.accessToken = data.accessToken;
             state.user = data.user;
@@ -442,6 +507,7 @@
       field('Email', emailInput),
       field('Mật khẩu', passwordInput),
       captcha.row,
+      mfaBox,
       h('label', { class: 'check-row' }, rememberInput, ' Ghi nhớ đăng nhập 30 ngày'),
       h('div', { class: 'button-row' },
         submitButton,
@@ -457,6 +523,7 @@
         h('p', { class: 'page-intro', text: 'Access token chỉ được giữ trong bộ nhớ của trang; refresh token nằm trong cookie httpOnly. Role luôn do server đọc từ database.' }),
         h('ul', { class: 'auth-points' },
           h('li', { text: 'Sai mật khẩu nhiều lần sẽ phải nhập CAPTCHA, rồi bị khoá tạm.' }),
+          h('li', { text: 'Tài khoản bật MFA phải nhập thêm mã TOTP hoặc mã khôi phục mới nhận được access token.' }),
           h('li', { text: 'Không lưu token trong localStorage hay sessionStorage.' })
         )
       ),
@@ -780,6 +847,9 @@
     const ingredients = ingredientsRes.data.ok ? ingredientsRes.data.items : [];
 
     const errorSlot = h('div');
+    const user = state.user;
+    const isAdmin = user.role === 'admin';
+    const canCreate = canCreateDish(user);
     let editingId = null;
 
     const nameInput = h('input', { id: 'dish-name', type: 'text', maxlength: '120', required: true });
@@ -788,6 +858,14 @@
     const categoryInput = h('input', { id: 'dish-category', type: 'text', maxlength: '80' });
     const imageInput = h('input', { id: 'dish-image', type: 'text', maxlength: '500', placeholder: '/uploads/... hoặc https://...' });
     const availableInput = h('input', { id: 'dish-available', type: 'checkbox', checked: true });
+    const statusSelect = h('select', { id: 'dish-status' },
+      h('option', { value: 'draft', text: 'draft — Bản nháp' }),
+      h('option', { value: 'published', text: 'published — Đã xuất bản' })
+    );
+    const ownerSelect = h('select', { id: 'dish-owner' },
+      h('option', { value: '', text: '— Không gán —' }),
+      ...chefs.map((chef) => h('option', { value: String(chef.id), text: `${chef.name} (#${chef.id})` }))
+    );
     const chefChecks = checkboxGroup('Đầu bếp có thể chế biến', chefs, (chef) => `${chef.name} · ${chef.specialty}`);
     const ingredientChecks = checkboxGroup('Nguyên liệu cần có', ingredients, (ingredient) => `${ingredient.name} · ${ingredient.unit}`);
 
@@ -802,6 +880,8 @@
       categoryInput.value = '';
       imageInput.value = '';
       availableInput.checked = true;
+      statusSelect.value = 'published';
+      ownerSelect.value = '';
       chefChecks.setSelected([]);
       ingredientChecks.setSelected([]);
       submitButton.textContent = 'Thêm món ăn';
@@ -817,6 +897,8 @@
       categoryInput.value = dish.category || '';
       imageInput.value = dish.imageUrl || '';
       availableInput.checked = Boolean(dish.available);
+      statusSelect.value = dish.status || 'published';
+      ownerSelect.value = dish.chefId ? String(dish.chefId) : '';
       chefChecks.setSelected(dish.chefs.map((chef) => chef.id));
       ingredientChecks.setSelected(dish.ingredients.map((ingredient) => ingredient.id));
       submitButton.textContent = 'Lưu thay đổi';
@@ -841,6 +923,11 @@
           chefIds: chefChecks.selected(),
           ingredientIds: ingredientChecks.selected()
         };
+        // Chỉ admin gửi status/chefId; API/server bỏ qua hai trường này với role editor.
+        if (isAdmin) {
+          payload.status = statusSelect.value;
+          payload.chefId = ownerSelect.value ? Number(ownerSelect.value) : null;
+        }
         try {
           const { data } = editingId
             ? await api('/api/dishes/' + editingId, { method: 'PATCH', body: payload })
@@ -866,18 +953,24 @@
       ingredientChecks.box,
       field('URL ảnh (tùy chọn)', imageInput),
       h('label', { class: 'check-row' }, availableInput, ' Đang phục vụ'),
+      ...(isAdmin ? [
+        field('Trạng thái (chỉ admin)', statusSelect),
+        field('Đầu bếp sở hữu (chỉ admin)', ownerSelect)
+      ] : []),
       h('div', { class: 'button-row' }, submitButton, cancelButton)
     );
 
     const rows = dishes.map((dish, index) => h('tr', null,
       h('td', { class: 'row-number', text: String(index + 1) }),
       h('td', null, h('strong', { text: dish.name })),
+      h('td', { text: dish.status === 'draft' ? 'draft' : 'published' }),
+      h('td', { text: dish.owner ? `${dish.owner.name} (#${dish.owner.id})` : 'Chưa gán' }),
       h('td', { text: dish.chefs.map((chef) => chef.name).join(', ') || 'Chưa phân công' }),
       h('td', { text: formatPrice(dish.price) }),
       h('td', { class: 'actions' },
-        h('button', { type: 'button', class: 'link-button', text: 'Sửa', onClick: () => startEdit(dish) }),
-        ' ',
-        h('button', {
+        canEditDish(user, dish) ? h('button', { type: 'button', class: 'link-button', text: 'Sửa', onClick: () => startEdit(dish) }) : null,
+        canEditDish(user, dish) && canRole(user.role, 'delete') ? ' ' : null,
+        canRole(user.role, 'delete') ? h('button', {
           type: 'button',
           class: 'link-button',
           text: 'Xoá',
@@ -889,20 +982,21 @@
               else setFlash('error', data.message || 'Không xoá được món ăn.');
             } catch (error) { setFlash('error', error.message); }
           }
-        })
+        }) : null
       )
     ));
 
     container.append(
       ...adminHeader('dishes'),
-      h('div', { class: 'admin-grid' },
-        h('section', { class: 'panel' }, h('h2', { text: editingId ? `Sửa món #${editingId}` : 'Thêm món mới' }), errorSlot, form),
+      ...(!canCreate ? [h('div', { class: 'notice-box', text: isPanelUser(user) ? (user.role === 'editor' ? 'Tài khoản biên tập viên chưa được gán hồ sơ đầu bếp (chefId) nên chưa thể tạo món mới.' : 'Tài khoản chỉ có quyền xem (viewer): không thể thêm, sửa hoặc xoá.') : 'Không có quyền truy cập.' })] : []),
+      h('div', { class: canCreate ? 'admin-grid' : '' },
+        canCreate ? h('section', { class: 'panel' }, h('h2', { text: editingId ? `Sửa món #${editingId}` : 'Thêm món mới' }), isAdmin ? null : h('div', { class: 'notice-box', text: 'Món do biên tập viên tạo tự động nhận chefId từ tài khoản và ở trạng thái draft.' }), errorSlot, form) : null,
         h('section', { class: 'panel' },
           h('div', { class: 'section-heading' }, h('div', null, h('h2', { text: 'Danh sách món ăn' }), h('p', { text: `${dishes.length} món` }))),
           dishes.length === 0
             ? h('div', { class: 'empty-state', text: 'Chưa có món ăn nào.' })
             : h('div', { class: 'table-wrap' }, h('table', null,
-                h('thead', null, h('tr', null, ['STT', 'Tên món', 'Đầu bếp', 'Giá', 'Hành động'].map((label) => h('th', { text: label })))),
+                h('thead', null, h('tr', null, ['STT', 'Tên món', 'Trạng thái', 'Đầu bếp sở hữu', 'Đầu bếp', 'Giá', 'Hành động'].map((label) => h('th', { text: label })))),
                 h('tbody', null, rows)
               ))
         )
@@ -920,6 +1014,10 @@
     }
 
     const items = data.items || [];
+    const user = state.user;
+    const canCreate = canRole(user.role, 'create');
+    const canUpdate = canRole(user.role, 'update');
+    const canDelete = canRole(user.role, 'delete');
     const errorSlot = h('div');
     let editingId = null;
     const inputs = {};
@@ -980,9 +1078,9 @@
       h('td', { class: 'row-number', text: String(index + 1) }),
       ...columns.map((column) => h('td', { text: column(record) })),
       h('td', { class: 'actions' },
-        h('button', { type: 'button', class: 'link-button', text: 'Sửa', onClick: () => startEdit(record) }),
-        ' ',
-        h('button', {
+        canUpdate ? h('button', { type: 'button', class: 'link-button', text: 'Sửa', onClick: () => startEdit(record) }) : null,
+        canUpdate && canDelete ? ' ' : null,
+        canDelete ? h('button', {
           type: 'button',
           class: 'link-button',
           text: 'Xoá',
@@ -994,14 +1092,14 @@
               else setFlash('error', result.message || `Không xoá được ${itemLabel}.`);
             } catch (error) { setFlash('error', error.message); }
           }
-        })
+        }) : null
       )
     ));
 
     container.append(
       ...adminHeader(active),
-      h('div', { class: 'admin-grid' },
-        h('section', { class: 'panel' }, h('h2', { text: editingId ? `Sửa ${itemLabel} #${editingId}` : title }), errorSlot, form),
+      h('div', { class: canCreate ? 'admin-grid' : '' },
+        canCreate ? h('section', { class: 'panel' }, h('h2', { text: editingId ? `Sửa ${itemLabel} #${editingId}` : title }), errorSlot, form) : null,
         h('section', { class: 'panel' },
           h('div', { class: 'section-heading' }, h('div', null, h('h2', { text: 'Danh sách' }), h('p', { text: `${items.length} bản ghi` }))),
           items.length === 0

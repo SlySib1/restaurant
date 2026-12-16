@@ -11,14 +11,21 @@
   <nav class="site-nav">
     <a class="brand" href="/dishes">Bếp<span>Nhà</span></a>
     <div class="nav-links">
-      <% const isAdmin = typeof currentUser !== 'undefined' && currentUser && currentUser.role === 'admin'; %>
-      <a href="<%= isAdmin ? '/admin/dishes' : '/dishes' %>">Món ăn</a>
-      <a href="<%= isAdmin ? '/admin/chefs' : '/chefs' %>">Đầu bếp</a>
-      <a href="<%= isAdmin ? '/admin/ingredients' : '/ingredients' %>">Nguyên liệu</a>
+      <%
+        const panelRoles = ['viewer', 'editor', 'admin'];
+        const signedInUser = typeof currentUser !== 'undefined' && currentUser ? currentUser : null;
+        const panelUser = Boolean(signedInUser && panelRoles.includes(signedInUser.role));
+      %>
+      <a href="<%= panelUser ? '/admin/dishes' : '/dishes' %>">Món ăn</a>
+      <a href="<%= panelUser ? '/admin/chefs' : '/chefs' %>">Đầu bếp</a>
+      <a href="<%= panelUser ? '/admin/ingredients' : '/ingredients' %>">Nguyên liệu</a>
     </div>
     <div class="nav-auth">
-      <% if (typeof currentUser !== 'undefined' && currentUser) { %>
-        <span class="nav-user">Chào, <strong><%= currentUser.name %></strong><% if (currentUser.role === 'admin') { %> <span class="badge badge-admin">Quản trị</span><% } %></span>
+      <% if (signedInUser) { %>
+        <span class="nav-user">Chào, <strong><%= signedInUser.name %></strong>
+          <span class="badge <%= signedInUser.role === 'admin' ? 'badge-admin' : '' %>"><%= typeof ROLE_LABELS !== 'undefined' ? (ROLE_LABELS[signedInUser.role] || signedInUser.role) : signedInUser.role %></span>
+        </span>
+        <a class="nav-login" href="/auth/mfa">Bảo mật MFA<%= signedInUser.mfaEnabled ? ' ✓' : '' %></a>
         <form class="inline-form" action="/auth/logout" method="POST">
           <input type="hidden" name="_csrf" value="<%= typeof csrfToken !== 'undefined' ? csrfToken : '' %>">
           <button class="button button-secondary button-small" type="submit">Đăng xuất</button>

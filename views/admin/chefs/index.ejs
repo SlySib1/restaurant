@@ -1,13 +1,20 @@
 <%- include('../../partials/header', { title: 'Quản lý đầu bếp' }) %>
-<p class="eyebrow">Khu vực quản trị</p>
+<%
+  const user = currentUser;
+  const canCreate = authz.canRole(user.role, 'create');
+  const canUpdate = authz.canRole(user.role, 'update');
+  const canDelete = authz.canRole(user.role, 'delete');
+%>
+<p class="eyebrow">Khu vực quản trị · <%= ROLE_LABELS[user.role] || user.role %></p>
 <h1>Đội ngũ đầu bếp</h1>
 <p class="page-intro">Giới thiệu những người đứng sau từng hương vị và lưu lại hình ảnh của đội ngũ.</p>
 
 <% if (errors.length > 0) { %>
-  <div class="error-box"><% errors.forEach(err => { %><p><%= err %></p><% }) %></div>
+  <div class="error-box" role="alert"><% errors.forEach(err => { %><p><%= err %></p><% }) %></div>
 <% } %>
 
-<div class="admin-grid">
+<div class="<%= canCreate ? 'admin-grid' : '' %>">
+  <% if (canCreate) { %>
   <section class="panel">
     <h2>Thêm đầu bếp</h2>
     <form action="/admin/chefs" method="POST" enctype="multipart/form-data" class="form-stack">
@@ -23,9 +30,13 @@
       <button type="submit">Thêm đầu bếp</button>
     </form>
   </section>
+  <% } %>
 
   <section class="panel">
     <div class="section-heading"><div><h2>Danh sách đầu bếp</h2><p><%= chefs.length %> thành viên</p></div></div>
+    <% if (!canCreate) { %>
+      <div class="notice-box">Tài khoản chỉ có quyền xem (viewer): không thể thêm, sửa hoặc xoá đầu bếp.</div>
+    <% } %>
     <% if (chefs.length === 0) { %>
       <div class="empty-state">Chưa có đầu bếp nào trong danh sách.</div>
     <% } else { %>
@@ -39,7 +50,11 @@
                 <td><% if (chef.imageUrl) { %><img class="table-thumb" src="<%= chef.imageUrl %>" alt="<%= chef.name %>"><% } else { %><div class="table-thumb image-placeholder" aria-label="Chưa có ảnh">Bếp</div><% } %></td>
                 <td><strong><%= chef.name %></strong></td><td><%= chef.specialty %></td>
                 <td><%= chef.dishes.map(dish => dish.name).join(', ') || 'Chưa phân công' %></td>
-                <td class="actions"><a href="/admin/chefs/<%= chef.id %>/edit">Sửa</a><a href="/admin/chefs/<%= chef.id %>/delete">Xóa</a></td>
+                <td class="actions">
+                  <% if (canUpdate) { %><a href="/admin/chefs/<%= chef.id %>/edit">Sửa</a><% } %>
+                  <% if (canDelete) { %><a href="/admin/chefs/<%= chef.id %>/delete">Xóa</a><% } %>
+                  <% if (!canUpdate && !canDelete) { %><span class="hint">Chỉ xem</span><% } %>
+                </td>
               </tr>
             <% }) %>
           </tbody>

@@ -1,0 +1,46 @@
+<%- include('../partials/header', { title: 'Xác thực hai bước' }) %>
+<p class="eyebrow">Bảo mật tài khoản</p>
+<h1>Xác thực hai bước (MFA TOTP)</h1>
+<p class="page-intro">Khi MFA bật, mỗi lần đăng nhập (SSR, API/SPA) bạn cần mật khẩu và mã 6 chữ số từ ứng dụng xác thực. Đặt lại mật khẩu không tắt MFA.</p>
+
+<% if (errors && errors.length) { %>
+  <div class="error-box" role="alert"><% errors.forEach(error => { %><p><%= error %></p><% }) %></div>
+<% } %>
+
+<section class="panel mfa-panel">
+  <p><span class="badge <%= mfaEnabled ? '' : 'badge-unavailable' %>"><%= mfaEnabled ? 'MFA đang bật' : 'MFA đang tắt' %></span></p>
+
+  <% if (!mfaEnabled) { %>
+    <h2>Bật MFA</h2>
+    <p>Hệ thống sẽ tạo một secret TOTP và hiện mã QR cùng secret nhập tay. MFA chỉ được bật sau khi bạn nhập đúng một mã 6 chữ số từ ứng dụng xác thực (Google Authenticator, Microsoft Authenticator, Authy...).</p>
+    <% if (hasPendingSetup) { %><div class="notice-box">Bạn có một thiết lập đang chờ. <a href="/auth/mfa/setup">Tiếp tục thiết lập</a> hoặc tạo secret mới bên dưới.</div><% } %>
+    <form action="/auth/mfa/setup" method="POST">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+      <button type="submit"><%= hasPendingSetup ? 'Tạo secret mới' : 'Bật MFA' %></button>
+    </form>
+  <% } else { %>
+    <h2>MFA đang bảo vệ tài khoản</h2>
+    <p>Mã khôi phục còn lại: <strong><%= remainingRecoveryCodes %> / 10</strong>. Mỗi mã khôi phục dùng được một lần.</p>
+
+    <h3>Tạo lại mã khôi phục</h3>
+    <p class="hint">Cần xác thực lại: mật khẩu và mã TOTP (hoặc một mã khôi phục) hiện tại. Mọi mã khôi phục cũ sẽ hết hiệu lực.</p>
+    <form action="/auth/mfa/recovery-codes" method="POST" class="form-stack">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+      <div class="field"><label for="rc-password">Mật khẩu</label><input id="rc-password" type="password" name="password" maxlength="72" required autocomplete="current-password"></div>
+      <div class="field"><label for="rc-code">Mã TOTP (hoặc mã khôi phục)</label><input id="rc-code" type="text" name="code" maxlength="20" required autocomplete="one-time-code"></div>
+      <div class="button-row"><button type="submit" class="button-secondary">Tạo lại mã khôi phục</button></div>
+    </form>
+
+    <h3 class="mfa-danger-title">Tắt MFA</h3>
+    <p class="hint">Cần xác thực lại: mật khẩu và mã TOTP (hoặc một mã khôi phục) hiện tại. Tắt MFA sẽ xoá secret và vô hiệu hoá toàn bộ mã khôi phục.</p>
+    <form action="/auth/mfa/disable" method="POST" class="form-stack">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+      <div class="field"><label for="dis-password">Mật khẩu</label><input id="dis-password" type="password" name="password" maxlength="72" required autocomplete="current-password"></div>
+      <div class="field"><label for="dis-code">Mã TOTP (hoặc mã khôi phục)</label><input id="dis-code" type="text" name="code" maxlength="20" required autocomplete="one-time-code"></div>
+      <div class="button-row"><button type="submit" class="button-danger">Tắt MFA</button></div>
+    </form>
+  <% } %>
+
+  <div class="button-row mfa-back"><a class="button button-secondary" href="/dishes">Về trang thực đơn</a></div>
+</section>
+<%- include('../partials/footer') %>

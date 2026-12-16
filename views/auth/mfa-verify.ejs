@@ -1,0 +1,50 @@
+<%- include('../partials/header', { title: 'Xác thực hai bước' }) %>
+<section class="auth-shell">
+  <div class="auth-intro">
+    <p class="eyebrow">Bước 2 / 2</p>
+    <h1>Nhập mã xác thực hai bước.</h1>
+    <p class="page-intro">Tài khoản <strong><%= maskedEmail %></strong> đã bật MFA. Mật khẩu đúng nhưng phiên đăng nhập chỉ ở trạng thái chờ cho tới khi mã xác thực hợp lệ.</p>
+    <ul class="auth-points">
+      <li>Nhập mã 6 chữ số trong ứng dụng xác thực (TOTP), hoặc một mã khôi phục nếu mất thiết bị.</li>
+      <li>Mỗi mã chỉ dùng một lần; dùng lại mã cũ sẽ bị từ chối và tạm khoá.</li>
+      <li>Nhập sai quá 5 lần sẽ tạm khoá 15 phút.</li>
+    </ul>
+  </div>
+
+  <div class="panel auth-card">
+    <p class="eyebrow">Xác thực hai bước</p>
+    <h2>Xác thực MFA</h2>
+
+    <% if (errors && errors.length) { %>
+      <div class="error-box" role="alert">
+        <% errors.forEach(error => { %><p><%= error %></p><% }) %>
+      </div>
+    <% } %>
+
+    <form class="form-stack" action="/auth/mfa/verify" method="POST" novalidate>
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+
+      <div class="field">
+        <label for="code">Mã xác thực (TOTP)</label>
+        <input id="code" class="otp-input" type="text" name="code" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" autofocus>
+        <p class="hint">Gồm 6 chữ số, làm mới mỗi 30 giây. Còn tối đa <%= remaining %> lần thử trước khi bị khoá tạm.</p>
+      </div>
+
+      <div class="field">
+        <label for="recoveryCode">Hoặc mã khôi phục</label>
+        <input id="recoveryCode" type="text" name="recoveryCode" maxlength="20" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX-XXXX">
+        <p class="hint">Chỉ nhập một trong hai ô. Mã khôi phục dùng một lần.</p>
+      </div>
+
+      <div class="button-row">
+        <button type="submit">Xác thực</button>
+      </div>
+    </form>
+
+    <form class="inline-form resend-form" action="/auth/mfa/cancel" method="POST">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+      <button type="submit" class="link-button">Huỷ và quay lại đăng nhập</button>
+    </form>
+  </div>
+</section>
+<%- include('../partials/footer') %>

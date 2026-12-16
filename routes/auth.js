@@ -343,6 +343,8 @@ router.post('/resend-otp', resendOtpLimiter, async (req, res, next) => {
 // ---- Đăng nhập ----
 router.get('/login', (req, res) => {
   if (req.user) return res.redirect(303, '/dishes');
+  // Quay lại trang đăng nhập nghĩa là huỷ phiên đang chờ MFA (nếu có).
+  if (req.session) delete req.session.pendingMfa;
   res.render('auth/login', {
     errors: [],
     formData: {},
@@ -425,6 +427,21 @@ router.post('/login', loginLimiter, async (req, res, next) => {
     // Nếu email được thêm vào ADMIN_EMAILS sau khi đã đăng ký thì tự nâng quyền.
     if (user.role !== 'admin' && isAdminEmail(user.email)) {
       user = await prisma.user.update({ where: { id: user.id }, data: { role: 'admin' } });
+    }
+
+    // Bài 2: tài khoản đã bật MFA thì mật khẩu đúng mới chỉ là bước 1.
+    // Phiên lúc này chỉ có pendingMfa (KHÔNG có userId), nên chưa vào được /admin.
+    if (user.mfaEnabled) {
+      await regenerateSession(req);
+      req.session.pendingMfa = {
+        userId: user.id,
+        rememberMe,
+        next: nextPath || '',
+        tokenVersion: Number(user.tokenVersion) || 0,
+        expiresAt: Date.now() + 5 * 60 * 1000
+      };
+      await saveSession(req);
+      return res.redirect(303, '/auth/mfa/verify');
     }
 
     await clearLoginFailures(email);

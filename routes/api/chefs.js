@@ -2,12 +2,23 @@ const express = require('express');
 const { prisma } = require('../../lib/prisma');
 const { ok, fail, parsePositiveInt, isValidImageUrl } = require('../../lib/apiHelpers');
 const { requireApiAuth } = require('../../lib/apiAuth');
+const { canRole, permissionDeniedMessage } = require('../../lib/authz');
 const { deleteImage } = require('../imageUpload');
 
 const router = express.Router();
 
 // Mọi endpoint của chefs đều yêu cầu Bearer token của tài khoản đã kích hoạt.
 router.use(requireApiAuth);
+
+// RBAC: viewer chỉ đọc; editor đọc/tạo/sửa; admin thêm quyền xoá.
+function requirePermission(action) {
+  return (req, res, next) => {
+    if (!canRole(req.apiUser && req.apiUser.role, action)) {
+      return fail(res, 403, 'FORBIDDEN', permissionDeniedMessage(req.apiUser && req.apiUser.role, action));
+    }
+    return next();
+  };
+}
 
 function validateChefBody(body, { partial }) {
   const errors = [];
@@ -57,7 +68,7 @@ router.get('/:id', async (req, res) => {
   return ok(res, 200, { chef });
 });
 
-router.post('/', async (req, res) => {
+router.post('/', requirePermission('create'), async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const { errors, data } = validateChefBody(body, { partial: false });
   if (errors.length > 0) return fail(res, 400, 'VALIDATION_ERROR', errors[0].message, { fields: errors });
@@ -65,7 +76,7 @@ router.post('/', async (req, res) => {
   return ok(res, 201, { chef });
 });
 
-router.patch('/:id', async (req, res) => {
+router.patch('/:id', requirePermission('update'), async (req, res) => {
   const id = parsePositiveInt(req.params.id);
   if (!id) return fail(res, 404, 'NOT_FOUND', 'Không tìm thấy đầu bếp.');
   const existing = await prisma.chef.findUnique({ where: { id } });
@@ -79,7 +90,7 @@ router.patch('/:id', async (req, res) => {
   return ok(res, 200, { chef });
 });
 
-router.delete('/:id', async (req, res) => {
+router.delete('/:id', requirePermission('delete'), async (req, res) => {
   const id = parsePositiveInt(req.params.id);
   if (!id) return fail(res, 404, 'NOT_FOUND', 'Không tìm thấy đầu bếp.');
   const existing = await prisma.chef.findUnique({ where: { id } });

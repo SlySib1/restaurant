@@ -1,15 +1,25 @@
 <%- include('../../partials/header', { title: 'Quản lý món ăn' }) %>
-<p class="eyebrow">Khu vực quản trị</p>
+<%
+  const user = currentUser;
+  const canCreate = authz.canCreateDish(user);
+  const canDelete = authz.canRole(user.role, 'delete');
+  const isAdmin = user.role === 'admin';
+%>
+<p class="eyebrow">Khu vực quản trị · <%= ROLE_LABELS[user.role] || user.role %></p>
 <h1>Quản lý món ăn</h1>
 <p class="page-intro">Thêm món mới, cập nhật thực đơn và chia sẻ hình ảnh hấp dẫn cho khách hàng.</p>
 
 <% if (errors.length > 0) { %>
-  <div class="error-box"><% errors.forEach(err => { %><p><%= err %></p><% }) %></div>
+  <div class="error-box" role="alert"><% errors.forEach(err => { %><p><%= err %></p><% }) %></div>
 <% } %>
 
-<div class="admin-grid">
+<div class="<%= canCreate ? 'admin-grid' : '' %>">
+  <% if (canCreate) { %>
   <section class="panel">
     <h2>Thêm món mới</h2>
+    <% if (user.role === 'editor') { %>
+      <div class="notice-box">Món do biên tập viên tạo sẽ tự động nhận đầu bếp sở hữu từ tài khoản (chefId) và ở trạng thái <strong>draft</strong>. Chỉ quản trị viên mới đổi được trạng thái và đầu bếp sở hữu.</div>
+    <% } %>
     <form action="/admin/dishes" method="POST" enctype="multipart/form-data" class="form-stack">
       <input type="hidden" name="_csrf" value="<%= csrfToken %>">
       <div class="field">
@@ -48,6 +58,24 @@
         <% }) %>
         <% if (ingredients.length === 0) { %><span class="hint">Hãy thêm nguyên liệu trước khi tạo món.</span><% } %>
       </fieldset>
+      <% if (isAdmin) { %>
+      <div class="field">
+        <label for="chefId">Đầu bếp sở hữu (chefId) <span class="hint">— chỉ admin</span></label>
+        <select id="chefId" name="chefId">
+          <option value="">— Không gán —</option>
+          <% chefs.forEach(chef => { %>
+            <option value="<%= chef.id %>" <%= String(formData.chefId || '') === String(chef.id) ? 'selected' : '' %>><%= chef.name %> (#<%= chef.id %>)</option>
+          <% }) %>
+        </select>
+      </div>
+      <div class="field">
+        <label for="status">Trạng thái <span class="hint">— chỉ admin</span></label>
+        <select id="status" name="status">
+          <option value="published" <%= (formData.status || 'published') === 'published' ? 'selected' : '' %>>published — Đã xuất bản</option>
+          <option value="draft" <%= formData.status === 'draft' ? 'selected' : '' %>>draft — Bản nháp</option>
+        </select>
+      </div>
+      <% } %>
       <div class="field">
         <label for="image">Ảnh món ăn</label>
         <input id="image" type="file" name="image" accept="image/jpeg,image/png,image/webp,image/gif" data-image-input>
@@ -58,19 +86,30 @@
       <button type="submit">Thêm món ăn</button>
     </form>
   </section>
+  <% } %>
 
   <section class="panel">
     <div class="section-heading">
       <div><h2>Danh sách món ăn</h2><p><%= dishes.length %> món trong thực đơn</p></div>
     </div>
+    <% if (!canCreate) { %>
+      <div class="notice-box">
+        <% if (user.role === 'editor') { %>
+          Tài khoản biên tập viên chưa được gán hồ sơ đầu bếp (chefId) nên chưa thể tạo món mới. Liên hệ quản trị viên để gán chefId.
+        <% } else { %>
+          Tài khoản chỉ có quyền xem (viewer): bạn xem được danh sách nhưng không thể thêm, sửa hoặc xoá.
+        <% } %>
+      </div>
+    <% } %>
     <% if (dishes.length === 0) { %>
-      <div class="empty-state">Chưa có món ăn nào. Hãy thêm món đầu tiên.</div>
+      <div class="empty-state">Chưa có món ăn nào.</div>
     <% } else { %>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>STT</th><th>Ảnh</th><th>Tên món</th><th>Đầu bếp</th><th>Nguyên liệu</th><th>Giá</th><th>Hành động</th></tr></thead>
+          <thead><tr><th>STT</th><th>Ảnh</th><th>Tên món</th><th>Trạng thái</th><th>Đầu bếp sở hữu</th><th>Đầu bếp</th><th>Nguyên liệu</th><th>Giá</th><th>Hành động</th></tr></thead>
           <tbody>
             <% dishes.forEach((dish, index) => { %>
+              <% const canEdit = authz.canEditDish(user, dish); %>
               <tr>
                 <td class="row-number"><%= index + 1 %></td>
                 <td>
@@ -78,10 +117,16 @@
                   <% } else { %><div class="table-thumb image-placeholder" aria-label="Chưa có ảnh">Bếp</div><% } %>
                 </td>
                 <td><strong><%= dish.name %></strong><br><span class="badge <%= dish.available ? '' : 'badge-unavailable' %>"><%= dish.available ? 'Đang phục vụ' : 'Tạm hết' %></span></td>
+                <td><span class="badge <%= dish.status === 'draft' ? 'badge-unavailable' : '' %>"><%= dish.status === 'draft' ? 'draft' : 'published' %></span></td>
+                <td><%= dish.owner ? `${dish.owner.name} (#${dish.owner.id})` : 'Chưa gán' %></td>
                 <td><%= dish.chefs.map(chef => chef.name).join(', ') || 'Chưa phân công' %></td>
                 <td><%= dish.ingredients.map(ingredient => ingredient.name).join(', ') || 'Chưa khai báo' %></td>
                 <td><%= dish.price.toLocaleString('vi-VN') %> ₫</td>
-                <td class="actions"><a href="/admin/dishes/<%= dish.id %>/edit">Sửa</a><a href="/admin/dishes/<%= dish.id %>/delete">Xóa</a></td>
+                <td class="actions">
+                  <% if (canEdit) { %><a href="/admin/dishes/<%= dish.id %>/edit">Sửa</a><% } %>
+                  <% if (canDelete) { %><a href="/admin/dishes/<%= dish.id %>/delete">Xóa</a><% } %>
+                  <% if (!canEdit && !canDelete) { %><span class="hint">Chỉ xem</span><% } %>
+                </td>
               </tr>
             <% }) %>
           </tbody>

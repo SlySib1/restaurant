@@ -9,6 +9,8 @@
     "prisma": "node scripts/prisma.js",
     "seed": "node scripts/prisma.js db seed",
     "make:admin": "node scripts/make-admin.js",
+    "set:role": "node scripts/set-role.js",
+    "migrate:bai2": "node scripts/migrate-bai2.js",
     "db:push": "node scripts/prisma.js db push",
     "mail:verify": "node scripts/verify-mail.js",
     "catalog:images": "node scripts/add-catalog-images.js"
@@ -28,7 +30,9 @@
     "jsonwebtoken": "^9.0.3",
     "method-override": "^3.0.0",
     "multer": "2.4.0",
-    "nodemailer": "^10.3.1"
+    "nodemailer": "^10.3.1",
+    "otplib": "^12.0.1",
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "nodemon": "^3.1.14",
