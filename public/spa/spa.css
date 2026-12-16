@@ -1,0 +1,8 @@
+/* Bổ sung nhỏ cho ứng dụng CSR (dùng chung /css/style.css). */
+[hidden] { display: none !important; }
+.nav-auth form { display: inline-flex; }
+.spa-section-gap { margin-top: 1.5rem; }
+.spa-pager { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; margin-top: 1.25rem; }
+.spa-captcha-row { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.captcha-image { border-radius: 8px; border: 1px solid #d9e2d4; }
+.link-button { background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; }

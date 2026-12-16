@@ -8,6 +8,7 @@ const path = require('path');
 const { PrismaSessionStore } = require('./lib/sessionStore');
 const { ensureCsrf, csrfProtect, exposeFlash, attachCurrentUser, requireAdmin } = require('./lib/authMiddleware');
 const { mailDriver } = require('./lib/mailer');
+const { apiCors } = require('./lib/cors');
 
 const app = express();
 const PORT = Number.parseInt(process.env.PORT, 10) || 3000;
@@ -15,6 +16,12 @@ const isProduction = process.env.NODE_ENV === 'production';
 
 // Middleware
 app.use(express.static(path.join(__dirname, 'public')));
+
+// API JSON (Bài 1): xác thực bằng Bearer token, không dùng cookie phiên nên đặt
+// trước session/CSRF. CORS chỉ cho phép origin cụ thể và header Authorization.
+const apiRouter = require('./routes/api');
+app.use('/api', apiCors, apiRouter);
+
 app.use(express.urlencoded({ extended: true }));
 app.use(methodOverride('_method')); // Cho phép gửi PATCH và DELETE thông qua query parameter _method
 
@@ -65,12 +72,15 @@ const catalogRouter = require('./routes/catalog');
 const adminDishRouter = require('./routes/adminDishes');
 const adminChefRouter = require('./routes/adminChefs');
 const adminIngredientRouter = require('./routes/adminIngredients');
+const spaRouter = require('./routes/spa');
 
 // Routes
 app.use('/auth', authRouter);
+app.use('/spa', spaRouter);
 app.use('/dishes', userRouter);
 app.use('/', catalogRouter);
-// Toàn bộ khu vực quản trị yêu cầu đăng nhập với quyền admin (xem, thêm, sửa, xoá).
+
+// Toàn bộ khu vực quản trị SSR giữ nguyên như Block 8 (yêu cầu đăng nhập với quyền admin).
 app.use('/admin/dishes', requireAdmin, adminDishRouter);
 app.use('/admin/chefs', requireAdmin, adminChefRouter);
 app.use('/admin/ingredients', requireAdmin, adminIngredientRouter);

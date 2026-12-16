@@ -47,11 +47,14 @@ model User {
   role                String   @default("customer")
   avatarUrl           String?
   emailVerifiedAt     DateTime?
+  // Tăng lên mỗi khi đổi/đặt lại mật khẩu để thu hồi mọi JWT đã cấp trước đó.
+  tokenVersion        Int      @default(0)
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
   sessions            Session[]
   verificationTokens  EmailVerificationToken[]
   passwordResetTokens PasswordResetToken[]
+  refreshTokens       RefreshToken[]
 }
 
 // Phiên đăng nhập lưu trong database, không lưu token trong localStorage/sessionStorage.
@@ -94,4 +97,26 @@ model PasswordResetToken {
 
   @@index([userId])
   @@index([expiresAt])
+}
+
+// Refresh token của API: lưu hash SHA-256, xoay vòng mỗi lần làm mới.
+model RefreshToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+// Bộ đếm đăng nhập sai theo tài khoản (dùng chung cho SSR và API).
+model LoginAttempt {
+  email        String    @id
+  failedCount  Int       @default(0)
+  lastFailedAt DateTime  @default(now())
+  lockedUntil  DateTime?
 }

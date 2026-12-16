@@ -9,6 +9,7 @@
     "prisma": "node scripts/prisma.js",
     "seed": "node scripts/prisma.js db seed",
     "make:admin": "node scripts/make-admin.js",
+    "db:push": "node scripts/prisma.js db push",
     "mail:verify": "node scripts/verify-mail.js",
     "catalog:images": "node scripts/add-catalog-images.js"
   },
@@ -24,6 +25,7 @@
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.3",
     "express-session": "^1.19.0",
+    "jsonwebtoken": "^9.0.3",
     "method-override": "^3.0.0",
     "multer": "2.4.0",
     "nodemailer": "^10.3.1"

@@ -8,18 +8,14 @@ const {
   hashPassword,
   verifyPassword,
   sha256,
-  randomToken,
-  randomOtp,
   safeEqual,
   randomCaptchaCode,
   storeCaptcha,
   verifyCaptcha,
-  OTP_LENGTH,
-  OTP_TTL_MS,
-  RESET_TOKEN_TTL_MS
+  maskEmail,
+  OTP_LENGTH
 } = require('../lib/security');
 const { captchaSvg } = require('../lib/captcha');
-const { sendVerificationOtp, sendPasswordReset } = require('../lib/mailer');
 const { roleForEmail, isAdminEmail } = require('../lib/roles');
 const { flash } = require('../lib/authMiddleware');
 const {
@@ -30,20 +26,25 @@ const {
   forgotPasswordLimiter,
   resetPasswordLimiter
 } = require('../lib/rateLimits');
+const authService = require('../lib/authService');
+const {
+  getLoginThrottle,
+  recordLoginFailure,
+  clearLoginFailures,
+  LOCK_MINUTES
+} = require('../lib/loginThrottle');
+const { regenerateSession, saveSession } = require('../lib/sessionHelpers');
 
 const router = express.Router();
 
-const OTP_MAX_ATTEMPTS = 5;
-const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
-const OTP_MAX_PER_HOUR = 5;
-const RESET_TTL_MINUTES = Math.round(RESET_TOKEN_TTL_MS / 60000);
-const OTP_TTL_MINUTES = Math.round(OTP_TTL_MS / 60000);
-const GENERIC_REGISTER_MESSAGE =
-  'Nếu email hợp lệ và chưa được sử dụng, chúng tôi đã gửi mã xác minh. Hãy kiểm tra hộp thư (cả mục Spam).';
-const GENERIC_FORGOT_MESSAGE =
-  'Nếu email này có tài khoản, chúng tôi đã gửi một liên kết đặt lại mật khẩu. Liên kết chỉ dùng được một lần và sẽ hết hạn sau ít phút.';
-// Hash giả để thời gian phản hồi của trang đăng nhập không tiết lộ email có tồn tại hay không.
-const TIMING_EQUALIZER_HASH = '$2b$12$9ojQ82EEuwbhSSliUY7MHucNuajLBiFqpzdhdwwKWRx.LnGoqpizy';
+const OTP_MAX_ATTEMPTS = authService.OTP_MAX_ATTEMPTS;
+const OTP_RESEND_COOLDOWN_MS = authService.OTP_RESEND_COOLDOWN_MS;
+const OTP_MAX_PER_HOUR = authService.OTP_MAX_PER_HOUR;
+const RESET_TTL_MINUTES = authService.RESET_TTL_MINUTES;
+const OTP_TTL_MINUTES = authService.OTP_TTL_MINUTES;
+const GENERIC_REGISTER_MESSAGE = authService.GENERIC_REGISTER_MESSAGE;
+const GENERIC_FORGOT_MESSAGE = authService.GENERIC_FORGOT_MESSAGE;
+const TIMING_EQUALIZER_HASH = authService.TIMING_EQUALIZER_HASH;
 
 function emailDeliveryFailure(res, links) {
   return res.status(503).render('auth/message', {
@@ -62,71 +63,10 @@ function safeNextPath(value) {
   return target;
 }
 
-function maskEmail(email) {
-  const value = String(email || '');
-  const [localPart, domain] = value.split('@');
-  if (!domain) return value;
-  const visible = localPart.slice(0, 1);
-  return `${visible}${'*'.repeat(Math.max(localPart.length - 1, 2))}@${domain}`;
-}
-
-function regenerateSession(req) {
-  return new Promise((resolve, reject) => {
-    req.session.regenerate((error) => (error ? reject(error) : resolve()));
-  });
-}
-
-function saveSession(req) {
-  return new Promise((resolve, reject) => {
-    req.session.save((error) => (error ? reject(error) : resolve()));
-  });
-}
-
 function baseUrl(req) {
   const configured = String(process.env.APP_BASE_URL || '').trim();
   if (configured) return configured.replace(/\/+$/, '');
   return `${req.protocol}://${req.get('host')}`;
-}
-
-async function issueVerificationOtp(user) {
-  const otp = randomOtp();
-  const [, token] = await prisma.$transaction([
-    // Mã cũ chưa dùng hết hiệu lực ngay khi phát hành mã mới.
-    prisma.emailVerificationToken.updateMany({
-      where: { userId: user.id, consumedAt: null },
-      data: { consumedAt: new Date() }
-    }),
-    prisma.emailVerificationToken.create({
-      data: {
-        userId: user.id,
-        codeHash: sha256(otp),
-        expiresAt: new Date(Date.now() + OTP_TTL_MS)
-      }
-    })
-  ]);
-
-  try {
-    await sendVerificationOtp({
-      to: user.email,
-      name: user.name,
-      otp,
-      expiresInMinutes: OTP_TTL_MINUTES
-    });
-  } catch (error) {
-    console.error('Không gửi được email xác minh:', error.message);
-    try {
-      await prisma.emailVerificationToken.update({
-        where: { id: token.id },
-        data: { consumedAt: new Date() }
-      });
-    } catch (cleanupError) {
-      console.error('Không thể vô hiệu hóa mã xác minh chưa gửi:', cleanupError.message);
-    }
-    const deliveryError = new Error('Không gửi được email xác minh.');
-    deliveryError.name = 'EmailDeliveryError';
-    throw deliveryError;
-  }
-  return otp;
 }
 
 // Ảnh CAPTCHA: mã chỉ nằm trong phiên ở server, trình duyệt chỉ nhận SVG.
@@ -203,7 +143,7 @@ router.post('/register', registerLimiter, async (req, res, next) => {
     }
 
     try {
-      await issueVerificationOtp(user);
+      await authService.issueVerificationOtp(user);
     } catch (error) {
       if (error.name === 'EmailDeliveryError') {
         return emailDeliveryFailure(res, [
@@ -383,7 +323,7 @@ router.post('/resend-otp', resendOtpLimiter, async (req, res, next) => {
     }
 
     try {
-      await issueVerificationOtp(user);
+      await authService.issueVerificationOtp(user);
     } catch (error) {
       if (error.name === 'EmailDeliveryError') {
         return emailDeliveryFailure(res, [
@@ -403,7 +343,12 @@ router.post('/resend-otp', resendOtpLimiter, async (req, res, next) => {
 // ---- Đăng nhập ----
 router.get('/login', (req, res) => {
   if (req.user) return res.redirect(303, '/dishes');
-  res.render('auth/login', { errors: [], formData: {}, next: safeNextPath(req.query.next) || '' });
+  res.render('auth/login', {
+    errors: [],
+    formData: {},
+    next: safeNextPath(req.query.next) || '',
+    captchaRequired: false
+  });
 });
 
 router.post('/login', loginLimiter, async (req, res, next) => {
@@ -413,20 +358,54 @@ router.post('/login', loginLimiter, async (req, res, next) => {
   const rememberMe = req.body.rememberMe === 'on' || req.body.rememberMe === 'true';
 
   try {
+    // Bộ đếm đăng nhập sai dùng chung với API: sau vài lần sai phải nhập CAPTCHA, sai nữa thì khoá tạm.
+    const throttle = await getLoginThrottle(email);
+    if (throttle.locked) {
+      const minutes = Math.max(Math.ceil(throttle.retryAfterSeconds / 60), 1);
+      return res.status(429).render('auth/message', {
+        title: 'Tạm thời bị khoá',
+        heading: 'Tài khoản tạm thời bị khoá',
+        message: `Bạn đã đăng nhập sai quá nhiều lần. Vui lòng thử lại sau khoảng ${minutes} phút.`,
+        tone: 'error',
+        links: [{ href: '/auth/login', label: 'Quay lại đăng nhập' }]
+      });
+    }
+
+    const captchaRequired = throttle.captchaRequired;
+    if (captchaRequired && !verifyCaptcha(req, req.body.captcha)) {
+      return res.status(400).render('auth/login', {
+        errors: ['Mã xác nhận không đúng hoặc đã hết hạn. Vui lòng nhập mã mới.'],
+        formData: { email },
+        next: nextPath || '',
+        captchaRequired: true
+      });
+    }
+
     let user = await prisma.user.findUnique({ where: { email } });
     const passwordMatches = await verifyPassword(password, user ? user.passwordHash : TIMING_EQUALIZER_HASH);
 
     if (!user || !passwordMatches) {
+      const status = await recordLoginFailure(email || '(empty)');
+      if (status.locked) {
+        return res.status(429).render('auth/message', {
+          title: 'Tạm thời bị khoá',
+          heading: 'Tài khoản tạm thời bị khoá',
+          message: `Bạn đã đăng nhập sai quá nhiều lần. Vui lòng thử lại sau khoảng ${LOCK_MINUTES} phút.`,
+          tone: 'error',
+          links: [{ href: '/auth/login', label: 'Quay lại đăng nhập' }]
+        });
+      }
       return res.status(401).render('auth/login', {
         errors: ['Email hoặc mật khẩu không đúng.'],
         formData: { email },
-        next: nextPath || ''
+        next: nextPath || '',
+        captchaRequired: status.captchaRequired
       });
     }
 
     if (!user.emailVerifiedAt) {
       try {
-        await issueVerificationOtp(user);
+        await authService.issueVerificationOtp(user);
       } catch (error) {
         if (error.name === 'EmailDeliveryError') {
           return emailDeliveryFailure(res, [
@@ -448,6 +427,9 @@ router.post('/login', loginLimiter, async (req, res, next) => {
       user = await prisma.user.update({ where: { id: user.id }, data: { role: 'admin' } });
     }
 
+    await clearLoginFailures(email);
+
+    // Chống session fixation: luôn tạo session id mới khi đăng nhập thành công.
     await regenerateSession(req);
     req.session.userId = user.id;
     if (rememberMe) {
@@ -501,32 +483,7 @@ router.post('/forgot-password', forgotPasswordLimiter, async (req, res, next) =>
 
     // Luôn trả về cùng một thông báo, dù email có tồn tại hay không.
     if (user) {
-      const token = randomToken();
-      await prisma.$transaction([
-        prisma.passwordResetToken.updateMany({
-          where: { userId: user.id, usedAt: null },
-          data: { usedAt: new Date() }
-        }),
-        prisma.passwordResetToken.create({
-          data: {
-            userId: user.id,
-            tokenHash: sha256(token),
-            expiresAt: new Date(Date.now() + RESET_TOKEN_TTL_MS)
-          }
-        })
-      ]);
-
-      const resetUrl = `${baseUrl(req)}/auth/reset-password/${token}`;
-      try {
-        await sendPasswordReset({
-          to: user.email,
-          name: user.name,
-          resetUrl,
-          expiresInMinutes: RESET_TTL_MINUTES
-        });
-      } catch (error) {
-        console.error('Không gửi được email đặt lại mật khẩu:', error.message);
-      }
+      await authService.issuePasswordReset(user, (token) => `${baseUrl(req)}/auth/reset-password/${token}`);
     }
 
     return res.render('auth/message', {
@@ -544,16 +501,6 @@ router.post('/forgot-password', forgotPasswordLimiter, async (req, res, next) =>
   }
 });
 
-async function loadResetToken(token) {
-  if (!token || token.length < 20) return null;
-  const record = await prisma.passwordResetToken.findUnique({
-    where: { tokenHash: sha256(token) },
-    include: { user: { select: { id: true, name: true, email: true } } }
-  });
-  if (!record || record.usedAt || record.expiresAt.getTime() < Date.now()) return null;
-  return record;
-}
-
 function invalidResetLink(res) {
   return res.status(400).render('auth/message', {
     title: 'Liên kết không hợp lệ',
@@ -566,7 +513,7 @@ function invalidResetLink(res) {
 
 router.get('/reset-password/:token', async (req, res, next) => {
   try {
-    const record = await loadResetToken(req.params.token);
+    const record = await authService.loadResetToken(req.params.token);
     if (!record) return invalidResetLink(res);
 
     return res.render('auth/reset-password', {
@@ -589,7 +536,7 @@ router.post('/reset-password/:token', resetPasswordLimiter, async (req, res, nex
   if (password !== confirmPassword) errors.push('Mật khẩu nhập lại không khớp.');
 
   try {
-    const record = await loadResetToken(req.params.token);
+    const record = await authService.loadResetToken(req.params.token);
     if (!record) return invalidResetLink(res);
 
     if (errors.length > 0) {
@@ -601,26 +548,9 @@ router.post('/reset-password/:token', resetPasswordLimiter, async (req, res, nex
     }
 
     const passwordHash = await hashPassword(password);
-    await prisma.$transaction([
-      prisma.user.update({
-        where: { id: record.userId },
-        data: {
-          passwordHash,
-          emailVerifiedAt: new Date()
-        }
-      }),
-      prisma.passwordResetToken.update({
-        where: { id: record.id },
-        data: { usedAt: new Date() }
-      }),
-      prisma.passwordResetToken.updateMany({
-        where: { userId: record.userId, usedAt: null },
-        data: { usedAt: new Date() }
-      })
-    ]);
-
-    // Thu hồi mọi phiên cũ: mật khẩu mới phải được dùng để đăng nhập lại.
-    await prisma.session.deleteMany({ where: { userId: record.userId } });
+    // Tiêu thụ token, đổi mật khẩu, thu hồi phiên SSR + refresh token + JWT cũ.
+    // Người dùng phải đăng nhập lại bằng mật khẩu mới.
+    await authService.consumePasswordReset(record, passwordHash);
 
     await regenerateSession(req);
     flash(req, 'success', 'Đặt lại mật khẩu thành công. Vui lòng đăng nhập bằng mật khẩu mới.');
